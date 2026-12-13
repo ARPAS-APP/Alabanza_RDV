@@ -2903,7 +2903,20 @@ function limpiarPropuesta(prop, { perfiles, canciones }) {
   return { ...prop, equipo, repertorio };
 }
 
-const PROP = { diaLocal, plantillaEquipo, proponerEquipo, topesDe, proponerRepertorio, reasignarCanciones, limpiarPropuesta };
+/** Carga de confirmar_propuesta: solo puestos propuestos (no fijos, con persona) y días sin repertorio guardado. */
+function payloadPropuesta(p) {
+  const dias = (p.dias || []).map((d) => ({
+    setlist_id: d.id,
+    asignaciones: ((p.equipo || {})[d.id] || []).filter((x) => !x.fijo && x.perfil_id)
+      .map((x) => ({ perfil_id: x.perfil_id, rol: x.rol, dirige: !!x.dirige })),
+    items: d.guardadas ? [] : (((p.repertorio || {})[d.id]) || []).map((x, i) => ({
+      cancion_id: x.cancion_id, cantante_id: x.cantante_id || null, tono: x.tono || null, backup: !!x.backup, orden: i,
+    })),
+  }));
+  return { mes: p.mes, dias };
+}
+
+const PROP = { diaLocal, plantillaEquipo, proponerEquipo, topesDe, proponerRepertorio, reasignarCanciones, limpiarPropuesta, payloadPropuesta };
 // <<< PROPUESTA
 
 // ---------- propuesta del mes: datos y borrador en el celular ----------
@@ -3522,8 +3535,40 @@ async function vistaPropuesta(ctx) {
   pintar();
 }
 
-/** Guarda la propuesta del mes (Task 6). */
-async function confirmarPropuesta(p) { toast('Confirmar: pendiente', true); }
+/** Guarda la propuesta del mes de una vez (RPC confirmar_propuesta) y avisa una sola vez a cada persona. */
+async function confirmarPropuesta(p) {
+  if (st.faltaV24) return toast('Para confirmar, ejecuta supabase/024_propuesta_mes.sql y vuelve a publicar avisos-disc', true);
+  const payload = PROP.payloadPropuesta(p);
+  const personas = new Set(payload.dias.flatMap(d => d.asignaciones.map(a => a.perfil_id)));
+  const N = payload.dias.length, P = personas.size;
+  if (!confirm('Se guardará el equipo y el repertorio de ' + N + ' días y se avisará a ' + P + ' personas. ¿Confirmar?')) return;
+  const { data, error } = await sb.rpc('confirmar_propuesta', { p: payload });
+  if (error) return fallo(error, 'Confirmar'); // el borrador se conserva
+  const r = data || {};
+  borrarBorrador(p.mes);
+  const omitidos = r.omitidos || [];
+  const destino = '#/agenda?mes=' + p.mes;
+  if (!omitidos.length) {
+    toast('Listo: ' + (r.asignadas || 0) + ' asignaciones y ' + (r.canciones || 0) + ' canciones. Se avisó a ' + (r.avisados || 0) + ' personas.');
+    location.hash = destino;
+    return;
+  }
+  const diaPorId = new Map((p.dias || []).map(d => [d.id, d]));
+  const lineas = omitidos.map(o => {
+    const d = diaPorId.get(o.setlist_id);
+    const tipo = d && st.tipos.find(t => t.id === d.tipo_evento_id);
+    const dia = d ? diaTituloProp(d.fecha) + (tipo ? ' (' + tipo.nombre + ')' : '') : 'Un día';
+    const quien = o.perfil_id ? nombreDe(o.perfil_id) : 'Alguien';
+    const det = o.que === 'persona' || o.que === 'puesto' ? quien + ': ' + (o.detalle || '').toLowerCase() : o.detalle;
+    return '<li><b>' + esc(dia) + '</b>: ' + esc(det) + '</li>';
+  }).join('');
+  const body = abrirModal('Casi todo listo', `
+    <p>Se guardaron ${r.asignadas || 0} asignaciones y ${r.canciones || 0} canciones. Se avisó a ${r.avisados || 0} personas.</p>
+    <p class="ayuda">Esto no se guardó porque cambió desde que armaste la propuesta:</p>
+    <ul>${lineas}</ul>
+    <button type="button" class="btn prim blk" data-ir>Ir a la agenda</button>`);
+  $('[data-ir]', body).onclick = () => { cerrarModal(); location.hash = destino; };
+}
 
 // ---------- vista: planificación del mes ----------
 async function vistaPlan(ctx) {

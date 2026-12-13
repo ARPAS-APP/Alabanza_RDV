@@ -365,3 +365,36 @@ test('limpiarPropuesta descarta ids desconocidos', () => {
   assert.deepEqual(out.repertorio.d1.map((p) => [p.cancion_id, p.cantante_id]), [['c1', 'v1'], ['c2', null]]);
   assert.equal(prop.equipo.d1[1].perfil_id, 'borrado'); // no muta
 });
+
+test('payloadPropuesta: solo puestos propuestos con persona; días guardados sin canciones', () => {
+  const p = {
+    mes: '2026-12',
+    dias: [{ id: 'd1', guardadas: false }, { id: 'd2', guardadas: true }],
+    equipo: {
+      d1: [
+        { rol: 'voz', perfil_id: 'v1', dirige: true, fijo: false },
+        { rol: 'voz', perfil_id: 'v2', dirige: false, fijo: true },
+        { rol: 'bajo', perfil_id: null, dirige: false, fijo: false },
+      ],
+      d2: [{ rol: 'piano', perfil_id: 'p1', dirige: false, fijo: false }],
+    },
+    repertorio: {
+      d1: [
+        { cancion_id: 'c1', cantante_id: 'v1', tono: 'G', backup: false },
+        { cancion_id: 'c2', cantante_id: null, tono: null, backup: true },
+      ],
+      d2: [{ cancion_id: 'c3', cantante_id: 'v1', tono: 'A', backup: false }],
+    },
+  };
+  assert.deepEqual(PROP.payloadPropuesta(p), {
+    mes: '2026-12',
+    dias: [
+      { setlist_id: 'd1', asignaciones: [{ perfil_id: 'v1', rol: 'voz', dirige: true }],
+        items: [
+          { cancion_id: 'c1', cantante_id: 'v1', tono: 'G', backup: false, orden: 0 },
+          { cancion_id: 'c2', cantante_id: null, tono: null, backup: true, orden: 1 },
+        ] },
+      { setlist_id: 'd2', asignaciones: [{ perfil_id: 'p1', rol: 'piano', dirige: false }], items: [] },
+    ],
+  });
+});
