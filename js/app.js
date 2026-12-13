@@ -677,6 +677,7 @@ const RUTAS = {
   dia: vistaDia,
   ensayo: vistaDia,
   plan: vistaPlan,
+  propuesta: vistaPropuesta,
   actividades: vistaActividades,
   actividad: vistaActividad,
   equipo: vistaEquipo,
@@ -685,7 +686,7 @@ const RUTAS = {
   guia: vistaGuia,
   d: ctx => disc.vista(ctx),
 };
-const TAB_DE = { cancion: 'canciones', ensayos: 'agenda', ensayo: 'agenda', dia: 'agenda', plan: 'agenda', actividad: 'actividades', perfil: 'equipo', novedades: 'equipo', guia: 'equipo' };
+const TAB_DE = { cancion: 'canciones', ensayos: 'agenda', ensayo: 'agenda', dia: 'agenda', plan: 'agenda', propuesta: 'agenda', actividad: 'actividades', perfil: 'equipo', novedades: 'equipo', guia: 'equipo' };
 
 window.addEventListener('hashchange', () => st.perfil?.estado === 'aprobado' && rutear());
 
@@ -3016,7 +3017,8 @@ function modalGenerarMes(mes) {
         if (!guardarBorrador(p)) return toast('No se pudo guardar la propuesta en este celular', true);
         cerrarModal();
         toast(filas.length ? `Se crearon ${filas.length} días` : 'Propuesta lista');
-        location.hash = '#/propuesta?mes=' + m;
+        const destP = '#/propuesta?mes=' + m;
+        if (location.hash === destP) rutear(); else location.hash = destP;
         return;
       }
       cerrarModal(); toast(`Se crearon ${filas.length} días`);
@@ -3175,6 +3177,348 @@ async function modalAsignar(s, rolInicial) {
   pintar();
   dlg.addEventListener('close', () => rutear(), { once: true });
 }
+
+// ---------- vista: propuesta del mes ----------
+const diaCortoProp = f => { const d = new Date(f); return `${DIAS_SEM[d.getDay()].slice(0, 3)} ${d.getDate()}`; };
+const diaLargoProp = f => { const d = new Date(f); return `${DIAS_SEM[d.getDay()].toLowerCase()} ${d.getDate()}`; };
+const diaTituloProp = f => { const d = new Date(f); return `${DIAS_SEM[d.getDay()]} ${d.getDate()}`; };
+const diasTxt = n => `${n} día${n === 1 ? '' : 's'}`;
+
+async function vistaPropuesta(ctx) {
+  const mes = ctx.q.get('mes') || '';
+  if (!esAdmin() || !/^\d{4}-\d{2}$/.test(mes)) { location.replace('#/agenda'); return; }
+  const titulo = 'Propuesta de ' + nombreMes(mes);
+  const atras = '#/agenda?mes=' + mes;
+  const guardada = leerBorrador(mes);
+  if (!guardada?.dias || !guardada.base) {
+    app.innerHTML = encabezado(titulo, { atras }) + `
+      <div class="card vacio"><span class="grande">🗓️</span>No hay una propuesta sin confirmar de este mes.<br>
+        <button type="button" class="btn prim" data-acc="generar" style="margin-top:14px">Generar propuesta</button></div>`;
+    app.onclick = e => { if (e.target.closest('[data-acc=generar]')) modalGenerarMes(mes); };
+    return;
+  }
+  // Lo que ya no existe (perfiles o canciones borrados) se descarta antes de mostrar.
+  const p = PROP.limpiarPropuesta(guardada, {
+    perfiles: new Set(aprobados().map(x => x.id)),
+    canciones: new Set((guardada.base.canciones || []).map(c => c.id)),
+  });
+  const base = p.base;
+  const dias = [...p.dias].sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0));
+  const diaPor = new Map(dias.map(d => [d.id, d]));
+  const canPor = new Map((base.canciones || []).map(c => [c.id, c]));
+  const histPor = new Map((base.historial || []).map(h => [h.cancion_id, h]));
+  const sirvio = new Set(); // `${tipo}|${rol}|${perfil}` en los 3 meses anteriores
+  (base.histEquipo || []).forEach(d => (d.asignaciones || []).forEach(a => sirvio.add(`${d.tipo_evento_id}|${a.rol}|${a.perfil_id}`)));
+  let tab = ctx.q.get('tab') === 'repertorio' ? 'repertorio' : 'equipo';
+
+  const puestosDe = id => p.equipo[id] || [];
+  const vocesDe = id => [...new Set(puestosDe(id).filter(x => x.rol === 'voz' && x.perfil_id).map(x => x.perfil_id))];
+  const cargaMes = () => {
+    const m = new Map();
+    dias.forEach(d => new Set(puestosDe(d.id).filter(x => x.perfil_id).map(x => x.perfil_id)).forEach(id => m.set(id, (m.get(id) || 0) + 1)));
+    return m;
+  };
+  const noDispEn = (id, d) => { const k = PROP.diaLocal(d.fecha); return (base.indisp || []).find(i => i.perfil_id === id && i.desde <= k && k <= i.hasta); };
+  const nombresVoces = ids => (ids.length ? new Intl.ListFormat('es', { type: 'conjunction' }).format(ids.map(nombreCorto)) : 'sin voces');
+  const ordenarPiezas = id => { const l = p.repertorio[id] || []; p.repertorio[id] = [...l.filter(x => !x.backup), ...l.filter(x => x.backup)]; };
+  const guardar = () => { if (!guardarBorrador(p)) toast('No se pudo guardar la propuesta en este celular', true); pintar(); };
+
+  app.innerHTML = encabezado(titulo, { atras, sub: `${diasTxt(dias.length)} · nada se ha guardado todavía` }) + '<div class="prop" id="prop"></div>';
+  const cuerpo = $('#prop');
+
+  // ---------- Equipo ----------
+  const celda = (d, x, i) => {
+    const txt = x.perfil_id ? `${x.dirige ? '<span aria-label="dirige">👑</span> ' : ''}${esc(nombreCorto(x.perfil_id))}` : 'Falta';
+    const cls = !x.perfil_id ? 'prop-falta' : x.nuevo ? 'prop-nuevo' : '';
+    if (x.fijo) return `<span class="p prop-fijo" title="Ya estaba asignado">${txt}</span>`;
+    return `<button type="button" class="prop-p" data-puesto="${d.id}|${i}"><span class="${cls}">${txt}</span></button>`;
+  };
+  const htmlEquipo = () => {
+    const roles = [...new Set([...Object.keys(ROLES), ...dias.flatMap(d => puestosDe(d.id).map(x => x.rol))])]
+      .filter(r => dias.some(d => puestosDe(d.id).some(x => x.rol === r)));
+    if (!roles.length) return '<div class="card vacio">Sin equipo propuesto: estos tipos de día no tienen historia en los últimos 3 meses.</div>';
+    const cnt = cargaMes();
+    const filas = [...cnt.entries()].sort((a, b) => b[1] - a[1] || nombreDe(a[0]).localeCompare(nombreDe(b[0])));
+    return `<div class="tabla-wrap"><table class="plan prop-tabla">
+      <thead><tr><th></th>${dias.map(d => `<th>${esc(tipoDe(d).emoji)}<b>${esc(diaCortoProp(d.fecha))}</b></th>`).join('')}</tr></thead>
+      <tbody>${roles.map(r => `<tr><th>${ICON_INSTR[r] || '🎵'} ${esc(ROLES[r] || r)}</th>${dias.map(d => {
+        const ps = puestosDe(d.id).map((x, i) => [x, i]).filter(([x]) => x.rol === r);
+        return `<td>${ps.map(([x, i]) => celda(d, x, i)).join('') || '<span class="vacio-c">—</span>'}</td>`;
+      }).join('')}</tr>`).join('')}</tbody></table></div>
+      <p class="ayuda prop-ley">👑 dirige · <span class="prop-nuevo">nombre</span> nuevo en ese día · <span class="prop-falta">Falta</span>: nadie disponible · 🔒 ya estaba asignado. Toca un nombre para cambiarlo.</p>
+      ${filas.length ? `<div class="seccion-t">Carga del mes</div>
+      <div class="card prop-carga">${filas.map(([id, n]) => {
+        const otros = [...new Set(dias.flatMap(d => puestosDe(d.id).filter(x => x.perfil_id === id).map(x => x.rol)))].filter(r => r !== 'voz');
+        return `<span class="prop-n">${esc(nombreCorto(id))}${otros.length ? `<small>${esc(otros.map(r => (ROLES[r] || r).toLowerCase()).join(', '))}</small>` : ''}</span>
+          <span class="prop-pips" aria-hidden="true">${dias.map(d => `<i${puestosDe(d.id).some(x => x.perfil_id === id) ? ' class="f"' : ''}></i>`).join('')}</span>
+          <span class="prop-v">${diasTxt(n)}</span>`;
+      }).join('')}</div>` : ''}`;
+  };
+
+  // ---------- Repertorio ----------
+  const filaPieza = (d, x, i) => {
+    const c = canPor.get(x.cancion_id);
+    const aviso = !!x.cantante_id && x.sinTono;
+    return `<button type="button" class="prop-can" data-pieza="${d.id}|${i}">
+      <span class="prop-r">${ICON_RITMO[x.ritmo] || '·'}</span>
+      <span class="prop-t"><b>${esc(c?.titulo || 'Canción')}</b><small${aviso ? ' class="prop-w"' : ''}>${esc(aviso ? `${nombreCorto(x.cantante_id)} no tiene tono guardado` : txtUltima(histPor.get(x.cancion_id)?.ultima_vez))}</small></span>
+      <span class="prop-who"><span class="avatar sm" title="${esc(x.cantante_id ? nombreDe(x.cantante_id) : 'Sin cantante')}">${x.cantante_id ? esc(iniciales(nombreDe(x.cantante_id))) : '—'}</span><span class="prop-key${aviso ? ' sin' : ''}">${esc(tonoTxt(x.tono))}</span></span>
+    </button>`;
+  };
+  const htmlRepertorio = () => {
+    if (!dias.length) return '<div class="card vacio">No hay días en esta propuesta.</div>';
+    return dias.map(d => {
+      const lista = p.repertorio[d.id];
+      const ps = (lista || []).map((x, i) => [x, i]);
+      const prin = ps.filter(([x]) => !x.backup), back = ps.filter(([x]) => x.backup);
+      const resumen = !ps.length ? 'Sin canciones' : back.length ? `${prin.length} + ${back.length} backup`
+        : `${prin.length} canci${prin.length === 1 ? 'ón' : 'ones'}`;
+      return `<div class="prop-dh"><b>${esc(tipoDe(d).emoji)} ${esc(diaTituloProp(d.fecha))}</b><small>${esc(resumen)} · ${esc(nombresVoces(vocesDe(d.id)))}</small></div>
+        <div class="prop-lst">
+          ${lista ? '' : '<p class="prop-nota">Sin canciones propuestas. Si este día ya tenía repertorio, se queda como está.</p>'}
+          ${prin.map(([x, i]) => filaPieza(d, x, i)).join('')}
+          ${back.length ? `<div class="prop-bk">🔁 Backup</div>${back.map(([x, i]) => filaPieza(d, x, i)).join('')}` : ''}
+          <button type="button" class="prop-mas" data-agregar="${d.id}">＋ Agregar canción</button>
+        </div>`;
+    }).join('');
+  };
+
+  // ---------- Barra de abajo ----------
+  const htmlBarra = () => {
+    const n = new Set(dias.flatMap(d => puestosDe(d.id).filter(x => x.perfil_id && !x.fijo).map(x => x.perfil_id))).size;
+    const txt = n ? `Confirmar y avisar a ${n} persona${n === 1 ? '' : 's'}` : 'Confirmar propuesta';
+    return `<div class="prop-bar">
+      ${st.faltaV24
+        ? `<p class="prop-aviso">Para confirmar, ejecuta supabase/024_propuesta_mes.sql y vuelve a publicar avisos-disc</p>
+           <button type="button" class="btn prim blk" disabled>${esc(txt)}</button>`
+        : `<p class="prop-aviso">🔔 Cada persona recibirá un solo aviso con todos sus días</p>
+           <button type="button" class="btn prim blk" data-acc="confirmar">${esc(txt)}</button>`}
+      <button type="button" class="prop-desc" data-acc="descartar">Descartar propuesta</button>
+    </div>`;
+  };
+
+  const pintar = () => {
+    const sl = $('.tabla-wrap', cuerpo)?.scrollLeft || 0;
+    const y = window.scrollY;
+    const nEq = dias.reduce((n, d) => n + puestosDe(d.id).filter(x => !x.perfil_id || x.nuevo).length, 0);
+    const nRep = dias.reduce((n, d) => n + (p.repertorio[d.id] || []).filter(x => x.sinTono && x.cantante_id).length, 0);
+    const pest = (k, et, n) => `<button type="button" role="tab" aria-selected="${tab === k}" data-tab="${k}">${et}${n ? ` <i class="prop-cnt" title="Por revisar">${n}</i>` : ''}</button>`;
+    cuerpo.innerHTML = `
+      <div class="prop-seg" role="tablist">${pest('equipo', '👥 Equipo', nEq)}${pest('repertorio', '🎵 Repertorio', nRep)}</div>
+      ${tab === 'equipo' ? htmlEquipo() : htmlRepertorio()}
+      ${htmlBarra()}`;
+    const w = $('.tabla-wrap', cuerpo);
+    if (w) w.scrollLeft = sl;
+    window.scrollTo(0, y);
+  };
+
+  // ---------- Hoja: cambiar a alguien ----------
+  const cambiarPersona = (dId, i, nuevoId) => {
+    const ps = puestosDe(dId), x = ps[i], d = diaPor.get(dId);
+    const viejo = x.perfil_id;
+    x.perfil_id = nuevoId;
+    x.nuevo = !!nuevoId && !sirvio.has(`${d.tipo_evento_id}|${x.rol}|${nuevoId}`);
+    if (x.rol !== 'voz') return;
+    if (!nuevoId && x.dirige) { // quien dirigía sale: dirige otra voz propuesta
+      x.dirige = false;
+      const otra = ps.find(y => y.rol === 'voz' && y.perfil_id && !y.fijo);
+      if (otra) otra.dirige = true;
+    }
+    if (nuevoId && !ps.some(y => y.dirige)) x.dirige = true;
+    if (p.repertorio[dId]) {
+      const a = nuevoId || ps.find(y => y.rol === 'voz' && y.dirige && y.perfil_id)?.perfil_id || vocesDe(dId)[0] || null;
+      p.repertorio[dId] = PROP.reasignarCanciones(p.repertorio[dId], viejo, a, base.tonos, base.canciones);
+    }
+  };
+  const hojaPuesto = (dId, i) => {
+    const d = diaPor.get(dId), x = puestosDe(dId)[i];
+    if (!d || !x || x.fijo) return;
+    const tipoTxt = (tipoDe(d).nombre || 'este tipo de día').toLowerCase();
+    const rolTxt = (ROLES[x.rol] || x.rol).toLowerCase();
+    const cnt = cargaMes();
+    const enDia = new Set(puestosDe(dId).filter(y => y.perfil_id).map(y => y.perfil_id));
+    const ha = id => sirvio.has(`${d.tipo_evento_id}|${x.rol}|${id}`);
+    const cands = aprobados().filter(q => !enDia.has(q.id)).sort((a, b) =>
+      !!noDispEn(a.id, d) - !!noDispEn(b.id, d) || ha(b.id) - ha(a.id)
+      || (cnt.get(a.id) || 0) - (cnt.get(b.id) || 0) || a.nombre.localeCompare(b.nombre));
+    const afin = q => ha(q.id) || q.instrumento === x.rol;
+    const propios = cands.filter(afin), otros = cands.filter(q => !afin(q));
+    const fila = (q, prim) => {
+      const nd = noDispEn(q.id, d), n = cnt.get(q.id) || 0;
+      return `<div class="prop-cand${nd ? ' bloq' : ''}"><span class="avatar sm">${esc(iniciales(q.nombre))}</span>
+        <div class="prop-ci"><b>${esc(q.nombre)}</b><small>${nd ? `🚫 ${esc(nd.motivo || 'No disponible')}`
+          : `${ha(q.id) ? 'Ya sirvió en ' : 'Nuevo en '}${esc(tipoTxt)} · ${diasTxt(n)} este mes`}</small></div>
+        ${nd ? '' : `<button type="button" class="btn sm${prim ? ' prim' : ''}" data-poner="${q.id}">Poner</button>`}</div>`;
+    };
+    const actual = x.perfil_id
+      ? `<div class="prop-cand"><span class="avatar sm">${esc(iniciales(nombreDe(x.perfil_id)))}</span>
+          <div class="prop-ci"><b>${esc(nombreDe(x.perfil_id))}</b><small>Propuesto${x.nuevo ? ` · nuevo en ${esc(tipoTxt)}` : ''} · ${diasTxt(cnt.get(x.perfil_id) || 0)} este mes</small></div>
+          <span class="prop-chip">Actual</span></div>`
+      : `<div class="prop-cand"><span class="avatar sm">?</span><div class="prop-ci"><b class="prop-falta">Falta</b><small>No se encontró a nadie disponible</small></div></div>`;
+    const voces = puestosDe(dId).map((y, k) => [y, k]).filter(([y]) => y.rol === 'voz' && y.perfil_id);
+    const dirFijo = voces.find(([y]) => y.fijo && y.dirige);
+    const dirige = x.rol === 'voz' && voces.length ? `<div class="seccion-t">👑 Quién dirige</div>
+      ${dirFijo ? `<p class="ayuda">Dirige ${esc(nombreDe(dirFijo[0].perfil_id))} (ya estaba asignado).</p>`
+        : `<div class="prop-cands">${voces.map(([y, k]) => `<div class="prop-cand"><span class="avatar sm">${esc(iniciales(nombreDe(y.perfil_id)))}</span>
+          <div class="prop-ci"><b>${esc(nombreDe(y.perfil_id))}</b></div>
+          ${y.dirige ? '<span class="prop-chip">👑 Dirige</span>' : y.fijo ? '' : `<button type="button" class="btn sm" data-dirige="${k}">👑 Que dirija</button>`}</div>`).join('')}</div>`}` : '';
+    const primero = propios.find(q => !noDispEn(q.id, d));
+    const body = abrirModal(`${ICON_INSTR[x.rol] || '🎵'} ${ROLES[x.rol] || x.rol} · ${diaLargoProp(d.fecha)}`, `<div id="propHoja">
+      <p class="ayuda" style="margin-top:0">Primero quienes han servido de ${esc(rolTxt)} en ${esc(tipoTxt)} y menos días tienen este mes.</p>
+      <div class="prop-cands">${actual}${propios.map(q => fila(q, q === primero)).join('')}</div>
+      ${propios.length ? '' : `<p class="ayuda">Nadie más tiene ${esc(rolTxt)} en su perfil.</p>`}
+      ${otros.length ? `<details class="prop-otros"><summary>Otros integrantes (${otros.length})</summary><div class="prop-cands">${otros.map(q => fila(q, false)).join('')}</div></details>` : ''}
+      ${x.perfil_id ? '<button type="button" class="btn blk" data-vaciar>Dejar el puesto vacío</button>' : ''}
+      ${dirige}</div>`);
+    $('#propHoja', body).onclick = e => {
+      const b = e.target.closest('[data-poner],[data-vaciar],[data-dirige]');
+      if (!b) return;
+      if (b.dataset.dirige != null) {
+        puestosDe(dId).forEach(y => { if (y.rol === 'voz' && !y.fijo) y.dirige = false; });
+        puestosDe(dId)[Number(b.dataset.dirige)].dirige = true;
+      } else cambiarPersona(dId, i, b.dataset.poner || null);
+      cerrarModal(); guardar();
+    };
+  };
+
+  // ---------- Hojas: canción del día ----------
+  const diaNum = iso => { const [a, m, dd] = PROP.diaLocal(iso).split('-').map(Number); return Date.UTC(a, m - 1, dd) / 864e5; };
+  /** Canciones que se pueden poner ese día (mismas reglas y prioridad que la propuesta). `idx`: la pieza que se cambia. */
+  const elegibles = (dId, idx) => {
+    const d = diaPor.get(dId);
+    const usadas = new Set();
+    Object.entries(p.repertorio).forEach(([id, l]) => (l || []).forEach((y, k) => { if (!(id === dId && k === idx)) usadas.add(y.cancion_id); }));
+    const otraNueva = (p.repertorio[dId] || []).some((y, k) => k !== idx && y.nueva);
+    const hoy = diaNum(d.fecha), punt = new Map();
+    return (base.canciones || []).filter(c => {
+      if (usadas.has(c.id)) return false;
+      const h = histPor.get(c.id);
+      if (!h?.ultima_vez) { punt.set(c.id, 10000 - 10 * (h?.veces_90d || 0)); return !otraNueva; } // máximo 1 nunca cantada por día
+      const desde = hoy - diaNum(h.ultima_vez);
+      punt.set(c.id, desde - 10 * (h.veces_90d || 0));
+      return desde >= 28;
+    }).sort((a, b) => punt.get(b.id) - punt.get(a.id) || (a.titulo || '').localeCompare(b.titulo || '', 'es'));
+  };
+  const nuevaPieza = (cid, cantante, backup) => ({
+    cancion_id: cid, cantante_id: cantante, ...tonoPropuesto(cid, cantante, base.tonos, base.canciones),
+    backup, ritmo: canPor.get(cid)?.ritmo || null, nueva: !histPor.get(cid)?.ultima_vez,
+  });
+  /** Buscador + lista de elegibles dentro de una hoja; `alElegir(cancion_id)`. */
+  const buscadorHTML = '<input type="search" id="propBusca" placeholder="Buscar canción…" autocomplete="off"><div class="prop-busca-lista" id="propLista"></div>';
+  const conBuscador = (body, dId, idx, excluir, alElegir) => {
+    const todas = elegibles(dId, idx).filter(c => c.id !== excluir);
+    const lista = $('#propLista', body), busca = $('#propBusca', body);
+    const pintarLista = () => {
+      const q = normalizar(busca.value).trim();
+      const ok = q ? todas.filter(c => normalizar(c.titulo).includes(q)) : todas;
+      lista.innerHTML = ok.slice(0, 40).map(c => `<button type="button" class="prop-can" data-cancion="${c.id}">
+          <span class="prop-r">${ICON_RITMO[c.ritmo] || '·'}</span>
+          <span class="prop-t"><b>${esc(c.titulo)}</b><small>${esc(txtUltima(histPor.get(c.id)?.ultima_vez))}</small></span></button>`).join('')
+        + (ok.length > 40 ? `<p class="prop-nota">${ok.length - 40} más. Usa el buscador.</p>` : '')
+        + (ok.length ? '' : '<p class="prop-nota">No hay canciones elegibles para este día con ese nombre.</p>');
+    };
+    busca.oninput = pintarLista;
+    lista.onclick = e => { const b = e.target.closest('[data-cancion]'); if (b) alElegir(b.dataset.cancion); };
+    pintarLista();
+  };
+  const hojaAgregar = dId => {
+    const d = diaPor.get(dId);
+    if (!d) return;
+    const body = abrirModal(`＋ Agregar canción · ${diaLargoProp(d.fecha)}`, `
+      <p class="ayuda" style="margin-top:0">Primero las que hace más tiempo no se cantan. No aparecen las cantadas en las últimas 4 semanas ni las que ya están en el mes.</p>
+      ${buscadorHTML}`);
+    conBuscador(body, dId, -1, null, cid => {
+      const l = p.repertorio[dId] || [];
+      const voces = vocesDe(dId);
+      const dir = puestosDe(dId).find(y => y.rol === 'voz' && y.dirige && y.perfil_id)?.perfil_id;
+      const cuenta = v => l.filter(y => y.cantante_id === v).length;
+      const quien = voces.length ? voces.reduce((a, b) => (cuenta(b) < cuenta(a) || (cuenta(b) === cuenta(a) && b === dir) ? b : a)) : null;
+      p.repertorio[dId] = [...l, nuevaPieza(cid, quien, false)];
+      ordenarPiezas(dId);
+      cerrarModal(); guardar();
+    });
+  };
+  const hojaPieza = (dId, i) => {
+    const d = diaPor.get(dId), x = (p.repertorio[dId] || [])[i];
+    if (!d || !x) return;
+    const c = canPor.get(x.cancion_id);
+    const voces = vocesDe(dId);
+    if (x.cantante_id && !voces.includes(x.cantante_id)) voces.push(x.cantante_id);
+    const listaTonos = t => (t && !TODOS_LOS_TONOS.includes(t) ? [t, ...TODOS_LOS_TONOS] : TODOS_LOS_TONOS);
+    const avisoTxt = (v, sin) => (v && sin ? `${nombreCorto(v)} no tiene tono guardado: se usa el original.` : '');
+    const body = abrirModal(c?.titulo || 'Canción', `
+      <p class="ayuda" style="margin-top:0">${esc(tipoDe(d).emoji)} ${esc(diaLargoProp(d.fecha))} · ${esc(txtUltima(histPor.get(x.cancion_id)?.ultima_vez))}</p>
+      <form id="fPropPieza">
+        <div class="fila">
+          <div><label>Canta</label><select name="cantante"><option value="">Sin cantante</option>${voces.map(v => `<option value="${v}" ${v === x.cantante_id ? 'selected' : ''}>${esc(nombreDe(v))}</option>`).join('')}</select></div>
+          <div><label>Tono</label><select name="tono">${opcionesTono(x.tono || '', listaTonos(x.tono), 'Sin definir')}</select></div>
+        </div>
+        <p class="ayuda prop-w" id="propAvisoTono">${esc(avisoTxt(x.cantante_id, x.sinTono))}</p>
+        <label class="check"><input type="checkbox" name="backup" ${x.backup ? 'checked' : ''}> 🔁 Backup</label>
+        <div class="fila" style="margin-top:16px">
+          <button type="button" class="btn peligro" data-quitar>Quitar</button>
+          <button type="submit" class="btn prim">Guardar</button>
+        </div>
+      </form>
+      <div class="seccion-t">Cambiar canción</div>
+      ${buscadorHTML}`);
+    const form = $('#fPropPieza', body);
+    const selTono = form.elements.tono, aviso = $('#propAvisoTono', body);
+    let sug = { tono: x.tono, sinTono: x.sinTono }; // tono sugerido para la voz elegida
+    form.elements.cantante.onchange = () => {
+      const v = form.elements.cantante.value || null;
+      sug = tonoPropuesto(x.cancion_id, v, base.tonos, base.canciones);
+      if (sug.tono && ![...selTono.options].some(o => o.value === sug.tono)) selTono.add(new Option(tonoTxt(sug.tono), sug.tono), 1);
+      selTono.value = sug.tono || '';
+      aviso.textContent = avisoTxt(v, sug.sinTono);
+    };
+    selTono.onchange = () => { aviso.textContent = selTono.value === (sug.tono || '') ? avisoTxt(form.elements.cantante.value, sug.sinTono) : ''; };
+    form.onsubmit = e => {
+      e.preventDefault();
+      const tono = selTono.value || null;
+      Object.assign(x, {
+        cantante_id: form.elements.cantante.value || null, tono,
+        sinTono: tono === (sug.tono || null) ? sug.sinTono : false, // si se elige otro tono a mano, ya no falta
+        backup: form.elements.backup.checked,
+      });
+      ordenarPiezas(dId);
+      cerrarModal(); guardar();
+    };
+    $('[data-quitar]', form).onclick = () => {
+      p.repertorio[dId] = p.repertorio[dId].filter(y => y !== x);
+      cerrarModal(); guardar();
+    };
+    conBuscador(body, dId, i, x.cancion_id, cid => {
+      const l = p.repertorio[dId];
+      l[l.indexOf(x)] = nuevaPieza(cid, x.cantante_id, x.backup);
+      cerrarModal(); guardar();
+    });
+  };
+
+  app.onclick = e => {
+    const b = e.target.closest('[data-tab],[data-puesto],[data-pieza],[data-agregar],[data-acc]');
+    if (!b || !cuerpo.contains(b)) return;
+    if (b.dataset.tab) {
+      if (b.dataset.tab === tab) return;
+      tab = b.dataset.tab;
+      history.replaceState(null, '', `#/propuesta?mes=${mes}${tab === 'repertorio' ? '&tab=repertorio' : ''}`);
+      pintar(); window.scrollTo(0, 0);
+    } else if (b.dataset.puesto) {
+      const [id, i] = b.dataset.puesto.split('|'); hojaPuesto(id, Number(i));
+    } else if (b.dataset.pieza) {
+      const [id, i] = b.dataset.pieza.split('|'); hojaPieza(id, Number(i));
+    } else if (b.dataset.agregar) hojaAgregar(b.dataset.agregar);
+    else if (b.dataset.acc === 'confirmar') ocupado(b, () => confirmarPropuesta(p));
+    else if (b.dataset.acc === 'descartar') {
+      if (!confirm('¿Descartar la propuesta? Se pierden los cambios. Los días ya creados se quedan en la agenda.')) return;
+      borrarBorrador(mes); location.hash = atras;
+    }
+  };
+  pintar();
+}
+
+/** Guarda la propuesta del mes (Task 6). */
+async function confirmarPropuesta(p) { toast('Confirmar: pendiente', true); }
 
 // ---------- vista: planificación del mes ----------
 async function vistaPlan(ctx) {
