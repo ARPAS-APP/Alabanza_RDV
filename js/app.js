@@ -282,6 +282,7 @@ const ROL_TXT = { discipulo: 'Discípulo', mentor: 'Mentor', pastor: 'Mentor que
 function guiaMia() {
   const r = discRol();
   const roles = r === 'pastor' ? ['discipulo', 'mentor', 'pastor'] : r === 'mentor' ? ['discipulo', 'mentor'] : ['discipulo'];
+  if (esAdmin()) roles.push('admin');
   const ve = x => !x.para || x.para.some(p => roles.includes(p));
   return GUIA.filter(sec => (sec.modulo === 'todos' || (sec.modulo === 'discipulado' && r) || (sec.modulo === 'alabanza' && tieneAlabanza())) && ve(sec))
     .map(sec => ({ ...sec, items: sec.items.filter(ve) }))
@@ -2289,7 +2290,8 @@ async function ordenarPorRitmo(setId) {
   if (st.faltaV6) return false;
   const { data, error } = await sb.from('setlist_items').select(selItems()).eq('setlist_id', setId).order('orden');
   if (error || !data || !hayRitmo(data)) return false;
-  const nuevo = [...data].sort((a, b) => ORDEN_RITMO[ritmoDe(a)] - ORDEN_RITMO[ritmoDe(b)] || a.orden - b.orden);
+  // Los backup siempre quedan al final; el ritmo ordena dentro de cada grupo
+  const nuevo = [...data].sort((a, b) => (!!a.backup - !!b.backup) || ORDEN_RITMO[ritmoDe(a)] - ORDEN_RITMO[ritmoDe(b)] || a.orden - b.orden);
   const cambios = nuevo.map((it, k) => ({ it, k })).filter(({ it, k }) => it.orden !== k);
   if (!cambios.length) return false;
   await Promise.all(cambios.map(({ it, k }) => sb.from('setlist_items').update({ orden: k }).eq('id', it.id)));
@@ -3092,6 +3094,11 @@ function modalTipoForm(t) {
           ${DIAS_SEM.map((d, i) => `<option value="${i}" ${ensSel === i ? 'selected' : ''}>${d} anterior</option>`).join('')}</select></div>
         <div><label>Hora de ensayo</label><input name="ensayo_hora" type="time" value="${x.ensayo_hora ? x.ensayo_hora.slice(0, 5) : ''}"></div>
       </div>
+      ${st.faltaV24 ? '' : `<div class="fila">
+        <div><label>Máx. canciones</label><input name="max_canciones" type="number" min="1" max="30" inputmode="numeric" placeholder="Sin tope" value="${x.max_canciones ?? ''}"></div>
+        <div><label>Backup</label><input name="backups" type="number" min="0" max="5" inputmode="numeric" value="${x.backups ?? 0}"></div>
+      </div>
+      <p class="ayuda" style="margin-top:0">Backup = canciones de reserva al final del repertorio.</p>`}
       <button class="btn prim blk" type="submit">Guardar</button>
       ${t ? '<button class="btn peligro blk" type="button" id="bBorrarTipo">Eliminar tipo</button>' : ''}
       <button class="btn blk" type="button" id="bVolver">‹ Volver</button>
@@ -3110,6 +3117,13 @@ function modalTipoForm(t) {
         ensayo_dia_semana: f.ensayo_dia === '' || f.ensayo_dia === 'mismo' ? null : +f.ensayo_dia,
         ensayo_hora: f.ensayo_dia === '' ? null : f.ensayo_hora,
       };
+      if (!st.faltaV24) {
+        const mx = f.max_canciones === '' || f.max_canciones == null ? null : Math.round(+f.max_canciones);
+        const bk = f.backups === '' || f.backups == null ? 0 : Math.round(+f.backups);
+        if (mx !== null && !(mx >= 1 && mx <= 30)) return toast('Máx. canciones: entre 1 y 30, o vacío para sin tope', true);
+        if (!(bk >= 0 && bk <= 5)) return toast('Backup: entre 0 y 5', true);
+        datos.max_canciones = mx; datos.backups = bk;
+      }
       const { error } = t
         ? await sb.from('tipos_evento').update(datos).eq('id', t.id)
         : await sb.from('tipos_evento').insert({ ...datos, orden: st.tipos.length + 1 });
@@ -3870,7 +3884,10 @@ async function vistaDia(ctx) {
   const s = rs.data;
   if (!s) { app.innerHTML = encabezado('Día', { atras: '#/agenda' }) + '<div class="vacio">Este día ya no existe.</div>'; return; }
   s.asignaciones ??= [];
+  // Los backup van al final (el índice de cada pieza sigue siendo su posición en esta lista)
   const items = ri.data.filter(i => i.cancion);
+  if (!st.faltaV24) items.sort((a, b) => (!!a.backup - !!b.backup) || a.orden - b.orden);
+  const iniBackup = st.faltaV24 ? -1 : items.findIndex(x => x.backup);
   const vivo = rv.data?.activo ? rv.data : null;
   const t = tipoDe(s);
   const mios = misRoles(s);
@@ -3922,7 +3939,7 @@ async function vistaDia(ctx) {
     </div>
     ${esAdmin() && items.length > 1 ? '<p class="ayuda" style="margin:-4px 0 8px">Arrastra ⠿ para cambiar el orden.</p>' : ''}
     <div class="lista" id="listaRep">
-      ${items.map((it, i) => `
+      ${items.map((it, i) => `${i === iniBackup ? '<div class="seccion-t">🔁 Backup</div>' : ''}
       <div class="item set-item ${vivo && vivo.indice === i ? 'en-vivo' : ''}" data-acc="abrir" data-i="${i}" data-id="${it.id}">
         ${esAdmin() && items.length > 1 ? '<span class="arrastre" data-acc="drag" aria-label="Arrastrar para ordenar">⠿</span>' : ''}
         <span class="num">${i + 1}</span>
@@ -4631,6 +4648,7 @@ async function modalItem(s, items, it) {
       ${bloquesDia.length ? `<label>Bloque de la actividad</label><select name="bloque_id"><option value="">Sin bloque</option>${bloquesDia.map(b =>
         `<option value="${b.id}" ${b.id === it?.bloque_id ? 'selected' : ''}>${b.hora ? esc(b.hora) + ' · ' : ''}${esc(b.titulo)}${acts.length > 1 ? ` (${esc(b.act)})` : ''}</option>`).join('')}</select>` : ''}
       <label class="check"><input type="checkbox" name="recordar" checked> Guardar este tono para el cantante</label>
+      ${st.faltaV24 ? '' : `<label class="check"><input type="checkbox" name="backup" ${it?.backup ? 'checked' : ''}> Backup (canción de reserva, va al final)</label>`}
       <button class="btn prim blk" type="submit">${it ? 'Guardar' : 'Agregar'}</button>
       ${it ? `<button class="btn peligro blk" type="button" id="bQuitar">Quitar del repertorio</button>` : ''}
     </form>`);
@@ -4676,12 +4694,25 @@ async function modalItem(s, items, it) {
       const can = canciones.find(x => x.id === f.cancion_id);
       const datos = { cancion_id: f.cancion_id, cantante_id: f.cantante_id || null, tono: f.tono || null, notas: f.notas.trim() || null,
         ...(st.faltaV6 ? {} : { ritmo: f.ritmo && f.ritmo !== can?.ritmo ? f.ritmo : null }),
-        ...(bloquesDia.length ? { bloque_id: f.bloque_id || null } : {}) };
-      const { error } = it
-        ? await sb.from('setlist_items').update(datos).eq('id', it.id)
-        : await sb.from('setlist_items').insert({ ...datos, setlist_id: s.id, orden: items.length ? Math.max(...items.map(x => x.orden)) + 1 : 0 });
+        ...(bloquesDia.length ? { bloque_id: f.bloque_id || null } : {}),
+        ...(st.faltaV24 ? {} : { backup: !!f.backup }) };
+      const { data: guardado, error } = it
+        ? await sb.from('setlist_items').update(datos).eq('id', it.id).select('id')
+        : await sb.from('setlist_items').insert({ ...datos, setlist_id: s.id, orden: items.length ? Math.max(...items.map(x => x.orden)) + 1 : 0 }).select('id');
       if (error && /bloque_id/.test(error.message || '')) return toast('Falta activar las canciones en bloques: ejecuta supabase/021_programa_actividades.sql en Supabase', true);
       if (error) return fallo(error, 'Repertorio');
+      // Los backup van siempre al final: si es nueva o cambió de grupo, renumerar el orden
+      if (!st.faltaV24 && (!it || !!it.backup !== datos.backup)) {
+        const id = it?.id || guardado?.[0]?.id;
+        const resto = items.filter(x => x.id !== id);
+        const normales = resto.filter(x => !x.backup), reserva = resto.filter(x => x.backup);
+        const yo = { id, backup: datos.backup };
+        const final = datos.backup ? [...normales, ...reserva, yo] : [...normales, yo, ...reserva];
+        const rs = id ? await Promise.all(final.map((x, k) => ({ x, k })).filter(({ x, k }) => x.id === id ? (!it || it.orden !== k) : x.orden !== k)
+          .map(({ x, k }) => sb.from('setlist_items').update({ orden: k }).eq('id', x.id))) : [];
+        const er = rs.find(r => r.error);
+        if (er) fallo(er.error, 'Orden');
+      }
       if (f.recordar && datos.cantante_id && datos.tono) {
         const { error: e2 } = await sb.from('tonos_cantante')
           .upsert({ cancion_id: datos.cancion_id, cantante_id: datos.cantante_id, tono: datos.tono }, { onConflict: 'cancion_id,cantante_id' });

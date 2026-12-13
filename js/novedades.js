@@ -14,6 +14,21 @@
 // =====================================================================
 export const NOVEDADES = [
   {
+    id: '2026-12-12-propuesta-mes',
+    fecha: '2026-12-12',
+    modulo: 'alabanza',
+    para: 'admin',
+    titulo: 'Generar mes ahora propone el equipo y las canciones',
+    resumen: 'Al generar el mes, la app propone quién sirve cada día y qué canciones se cantan. Lo revisas y recién al confirmar se avisa a cada persona, una sola vez.',
+    pasos: [
+      { t: 'Genera el mes', d: 'En Agenda toca "Generar mes" y deja marcada la casilla "Proponer equipo y canciones".' },
+      { t: 'Revisa el equipo', d: 'En 👥 Equipo toca un nombre para cambiarlo, dejar el puesto vacío o elegir quién dirige. Abajo ves la carga del mes.' },
+      { t: 'Revisa el repertorio', d: 'En 🎵 Repertorio toca una canción para cambiar cantante, tono, marcarla como 🔁 Backup o quitarla; con "＋ Agregar canción" sumas otra.' },
+      { t: 'Confirma y avisa', d: 'Toca "Confirmar y avisar a N personas": se guarda todo y cada persona recibe un solo aviso con todos sus días.' },
+    ],
+    ir: '#/agenda', irTxt: 'Ir a la agenda',
+  },
+  {
     id: '2026-11-18-descargar-pdf',
     fecha: '2026-11-18',
     modulo: 'alabanza',

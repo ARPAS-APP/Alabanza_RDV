@@ -185,6 +185,22 @@ export const GUIA = [
     ],
   },
   {
+    modulo: 'alabanza', id: 'propuesta', ico: '🗓️', titulo: 'Propuesta del mes', ir: '#/agenda', para: ['admin'],
+    intro: 'Al generar el mes, la app propone quién sirve cada día y qué canciones se cantan. Tú lo revisas y nadie recibe aviso hasta que confirmas.',
+    items: [
+      { b: 'Proponer equipo y canciones', d: 'En Agenda → "Generar mes", esta casilla viene marcada. Al generar, se abre la propuesta para revisar. Si la desmarcas, solo se crean los días, como antes.' },
+      { b: '👥 Equipo / 🎵 Repertorio', d: 'Las dos pestañas de la propuesta. El número en la pestaña dice cuántas cosas faltan por revisar (puestos sin nadie o nuevos, canciones sin tono guardado).' },
+      { b: 'Tocar un nombre del equipo', d: 'Se abre la lista de personas, primero quienes ya sirvieron en ese tipo de día y menos días tienen. Toca "Poner" para cambiarla, o "Dejar el puesto vacío". En las voces, "👑 Que dirija" cambia quién dirige.' },
+      { b: 'Carga del mes', d: 'Debajo de la tabla del equipo: cuántos días sirve cada persona este mes, para repartir parejo.' },
+      { b: 'Tocar una canción', d: 'Cambia quién la canta y el tono, la marca como Backup, la quita ("Quitar") o la cambia por otra con el buscador. Solo salen canciones que no se cantaron en las últimas 4 semanas ni están ya en el mes.' },
+      { b: '＋ Agregar canción', d: 'Al final de cada día: suma otra canción de las elegibles. Los días que ya tenían canciones guardadas no se tocan.' },
+      { b: '🔁 Backup', d: 'Canciones de reserva que quedan al final del repertorio del día, bajo el título "Backup". También las marcas con la casilla "Backup" al agregar o editar una canción en un día.' },
+      { b: 'Confirmar y avisar a N personas', d: 'Guarda todo de una vez y cada persona recibe un solo aviso con todos sus días. Si algo cambió mientras armabas la propuesta, te dice qué no se guardó. Si el botón está apagado, falta ejecutar supabase/024_propuesta_mes.sql.' },
+      { b: 'Descartar propuesta', d: 'Borra lo que revisaste y vuelves a la agenda. Los días ya creados se quedan.' },
+      { b: 'Máx. canciones y Backup en Tipos y horarios', d: 'En Agenda → Tipos y horarios, por cada tipo de día: "Máx. canciones" (vacío = sin tope) y cuántos "Backup" se proponen.' },
+    ],
+  },
+  {
     modulo: 'todos', id: 'perfil', ico: '👤', titulo: 'Mi perfil', ir: '#/perfil',
     intro: 'Tus datos y ajustes. Se abre con tu foto o tus iniciales arriba.',
     items: [
