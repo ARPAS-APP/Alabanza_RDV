@@ -2575,6 +2575,152 @@ function modalDia(s, fechaPreset) {
   };
 }
 
+// >>> PROPUESTA (funciones puras)
+// Reglas de la propuesta del mes. No usa nada de fuera de esta sección
+// (ni `st`, ni `sb`, ni el DOM): se prueba con `node --test tests/`.
+/**
+ * @typedef {{ id: string, fecha: string, tipo_evento_id: string,
+ *   asignaciones: { perfil_id: string, rol: string, estado: string, dirige: boolean }[],
+ *   items: { cancion_id: string, cantante_id: string|null, backup: boolean }[] }} Dia
+ * @typedef {{ id: string, nombre: string, instrumento: string }} Perfil
+ * @typedef {{ perfil_id: string, desde: string, hasta: string, motivo: string }} Indisp
+ * @typedef {{ perfil_id: string|null, rol: string, dirige: boolean, nuevo: boolean, fijo: boolean }} Puesto
+ */
+const ORDEN_ROLES_PROP = ['voz', 'piano', 'guitarra', 'guitarra_electrica', 'bajo', 'bateria', 'percusion', 'otro'];
+
+/** Día calendario local (YYYY-MM-DD) de un instante ISO. */
+function diaLocal(iso) {
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** Moda de la cantidad de gente por rol, para cada tipo de evento. */
+function plantillaEquipo(hist) {
+  const conteos = {}; // tipo -> rol -> cantidad -> veces
+  (hist || []).forEach((d) => {
+    const porRol = {};
+    (d.asignaciones || []).forEach((a) => { porRol[a.rol] = (porRol[a.rol] || 0) + 1; });
+    const c = (conteos[d.tipo_evento_id] ||= {});
+    Object.entries(porRol).forEach(([rol, cant]) => {
+      const m = (c[rol] ||= {});
+      m[cant] = (m[cant] || 0) + 1;
+    });
+  });
+  const res = {};
+  Object.entries(conteos).forEach(([tipo, roles]) => {
+    res[tipo] = {};
+    Object.entries(roles).forEach(([rol, m]) => {
+      // moda; en empate, la cantidad mayor
+      const [cant] = Object.entries(m).sort((a, b) => b[1] - a[1] || Number(b[0]) - Number(a[0]))[0];
+      res[tipo][rol] = Number(cant);
+    });
+  });
+  return res;
+}
+
+/** Propone el equipo de cada día. Devuelve { [setlistId]: Puesto[] }. */
+function proponerEquipo({ dias, hist, perfiles, indisp }) {
+  const plantilla = plantillaEquipo(hist);
+  const porId = new Map((perfiles || []).map((p) => [p.id, p]));
+  const nombre = (id) => (porId.get(id)?.nombre || '').toLocaleLowerCase('es');
+  const cmpTxt = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+  // Historia: quién sirvió cuándo, por rol+tipo, y quién dirigió.
+  const candHist = {}; // `${tipo}|${rol}` -> Set(perfil_id)
+  const ultimoServicio = {}; // perfil_id -> última fecha local
+  const dirigioTipo = {}; // tipo -> Set(perfil_id)
+  const ultimoDirigio = {}; // perfil_id -> última fecha local
+  (hist || []).forEach((d) => {
+    const f = diaLocal(d.fecha);
+    (d.asignaciones || []).forEach((a) => {
+      (candHist[`${d.tipo_evento_id}|${a.rol}`] ||= new Set()).add(a.perfil_id);
+      if (!ultimoServicio[a.perfil_id] || f > ultimoServicio[a.perfil_id]) ultimoServicio[a.perfil_id] = f;
+      if (a.dirige) {
+        (dirigioTipo[d.tipo_evento_id] ||= new Set()).add(a.perfil_id);
+        if (!ultimoDirigio[a.perfil_id] || f > ultimoDirigio[a.perfil_id]) ultimoDirigio[a.perfil_id] = f;
+      }
+    });
+  });
+
+  // Carga del mes: lo ya guardado cuenta desde el inicio.
+  const carga = {}; // perfil_id -> días en el mes
+  const dirigidos = {}; // perfil_id -> veces que dirige en el mes
+  (dias || []).forEach((d) => {
+    (d.asignaciones || []).forEach((a) => {
+      carga[a.perfil_id] = (carga[a.perfil_id] || 0) + 1;
+      if (a.dirige) dirigidos[a.perfil_id] = (dirigidos[a.perfil_id] || 0) + 1;
+    });
+  });
+
+  const noDisponible = (id, f) => (indisp || []).some((i) => i.perfil_id === id && i.desde <= f && f <= i.hasta);
+  // (días en el mes asc, última vez que sirvió asc [nunca primero], nombre)
+  const comparar = (a, b) => {
+    const c = (carga[a] || 0) - (carga[b] || 0);
+    if (c) return c;
+    return cmpTxt(ultimoServicio[a] || '', ultimoServicio[b] || '') || cmpTxt(nombre(a), nombre(b));
+  };
+
+  const res = {};
+  [...(dias || [])].sort((a, b) => cmpTxt(a.fecha, b.fecha)).forEach((d) => {
+    const f = diaLocal(d.fecha);
+    const tipo = d.tipo_evento_id;
+    const quiere = plantilla[tipo] || {};
+    const puestos = [];
+    const usados = new Set();
+
+    (d.asignaciones || []).forEach((a) => {
+      usados.add(a.perfil_id);
+      puestos.push({ perfil_id: a.perfil_id, rol: a.rol, dirige: !!a.dirige, nuevo: false, fijo: true });
+    });
+
+    const roles = [...new Set([...ORDEN_ROLES_PROP, ...Object.keys(quiere)])].filter((r) => quiere[r]);
+    roles.forEach((rol) => {
+      const faltan = quiere[rol] - puestos.filter((p) => p.rol === rol && p.fijo).length;
+      for (let i = 0; i < faltan; i++) {
+        const libre = (id) => porId.has(id) && !usados.has(id) && !noDisponible(id, f);
+        let nuevo = false;
+        let cands = [...(candHist[`${tipo}|${rol}`] || [])].filter(libre).sort(comparar);
+        if (!cands.length) {
+          nuevo = true;
+          cands = (perfiles || []).filter((p) => p.instrumento === rol).map((p) => p.id).filter(libre).sort(comparar);
+        }
+        if (!cands.length) {
+          puestos.push({ perfil_id: null, rol, dirige: false, nuevo: false, fijo: false });
+          continue;
+        }
+        const id = cands[0];
+        usados.add(id);
+        carga[id] = (carga[id] || 0) + 1;
+        puestos.push({ perfil_id: id, rol, dirige: false, nuevo, fijo: false });
+      }
+    });
+
+    // Quién dirige: si ya hay uno fijo se queda; si no, rota entre las voces.
+    const voces = puestos.filter((p) => p.rol === 'voz' && p.perfil_id);
+    if (voces.length && !puestos.some((p) => p.dirige)) {
+      const dirigieron = voces.filter((p) => dirigioTipo[tipo]?.has(p.perfil_id));
+      let elegida;
+      if (dirigieron.length) {
+        elegida = dirigieron.sort((a, b) =>
+          (dirigidos[a.perfil_id] || 0) - (dirigidos[b.perfil_id] || 0) ||
+          cmpTxt(ultimoDirigio[a.perfil_id] || '', ultimoDirigio[b.perfil_id] || '') ||
+          cmpTxt(nombre(a.perfil_id), nombre(b.perfil_id)))[0];
+      } else {
+        elegida = voces.sort((a, b) => comparar(a.perfil_id, b.perfil_id))[0];
+      }
+      elegida.dirige = true;
+      dirigidos[elegida.perfil_id] = (dirigidos[elegida.perfil_id] || 0) + 1;
+      ultimoDirigio[elegida.perfil_id] = f;
+    }
+    res[d.id] = puestos;
+  });
+  return res;
+}
+
+const PROP = { diaLocal, plantillaEquipo, proponerEquipo };
+// <<< PROPUESTA
+
 // ---------- modal: generar mes ----------
 function modalGenerarMes(mes) {
   const rec = st.tipos.filter(t => t.recurrente && t.dia_semana != null);
