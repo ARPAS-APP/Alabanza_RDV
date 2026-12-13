@@ -2955,10 +2955,13 @@ async function armarPropuesta(mes, tipoIds) {
   });
   return {
     mes, creada: new Date().toISOString(),
-    dias: dias.map(d => ({ id: d.id, fecha: d.fecha, tipo_evento_id: d.tipo_evento_id })),
+    // guardadas: el día ya tenía repertorio; no se toca (confirmar_propuesta lo omite)
+    dias: dias.map(d => ({ id: d.id, fecha: d.fecha, tipo_evento_id: d.tipo_evento_id, guardadas: (d.items || []).length > 0 })),
     equipo, repertorio,
     base: {
       canciones, historial: hist, tonos, indisp,
+      // canciones ya guardadas en cualquier día del mes (todos los tipos): no se ofrecen al cambiar o agregar
+      usadasMes: [...new Set((rTodos.data || []).flatMap(d => (d.items || []).map(it => it.cancion_id)))],
       histEquipo: histDias.map(d => ({ id: d.id, fecha: d.fecha, tipo_evento_id: d.tipo_evento_id,
         asignaciones: d.asignaciones.map(a => ({ perfil_id: a.perfil_id, rol: a.rol, dirige: !!a.dirige })) })),
     },
@@ -3268,6 +3271,8 @@ async function vistaPropuesta(ctx) {
   const htmlRepertorio = () => {
     if (!dias.length) return '<div class="card vacio">No hay días en esta propuesta.</div>';
     return dias.map(d => {
+      if (d.guardadas) return `<div class="prop-dh"><b>${esc(tipoDe(d).emoji)} ${esc(diaTituloProp(d.fecha))}</b><small>Ya guardado</small></div>
+        <div class="prop-lst"><p class="prop-nota">Este día ya tiene canciones guardadas; se editan <a href="#/dia/${d.id}">desde el día</a>.</p></div>`;
       const lista = p.repertorio[d.id];
       const ps = (lista || []).map((x, i) => [x, i]);
       const prin = ps.filter(([x]) => !x.backup), back = ps.filter(([x]) => x.backup);
@@ -3275,7 +3280,7 @@ async function vistaPropuesta(ctx) {
         : `${prin.length} canci${prin.length === 1 ? 'ón' : 'ones'}`;
       return `<div class="prop-dh"><b>${esc(tipoDe(d).emoji)} ${esc(diaTituloProp(d.fecha))}</b><small>${esc(resumen)} · ${esc(nombresVoces(vocesDe(d.id)))}</small></div>
         <div class="prop-lst">
-          ${lista ? '' : '<p class="prop-nota">Sin canciones propuestas. Si este día ya tenía repertorio, se queda como está.</p>'}
+          ${lista ? '' : '<p class="prop-nota">Sin canciones propuestas para este día.</p>'}
           ${prin.map(([x, i]) => filaPieza(d, x, i)).join('')}
           ${back.length ? `<div class="prop-bk">🔁 Backup</div>${back.map(([x, i]) => filaPieza(d, x, i)).join('')}` : ''}
           <button type="button" class="prop-mas" data-agregar="${d.id}">＋ Agregar canción</button>
@@ -3301,7 +3306,7 @@ async function vistaPropuesta(ctx) {
     const sl = $('.tabla-wrap', cuerpo)?.scrollLeft || 0;
     const y = window.scrollY;
     const nEq = dias.reduce((n, d) => n + puestosDe(d.id).filter(x => !x.perfil_id || x.nuevo).length, 0);
-    const nRep = dias.reduce((n, d) => n + (p.repertorio[d.id] || []).filter(x => x.sinTono && x.cantante_id).length, 0);
+    const nRep = dias.reduce((n, d) => n + (d.guardadas ? [] : p.repertorio[d.id] || []).filter(x => x.sinTono && x.cantante_id).length, 0);
     const pest = (k, et, n) => `<button type="button" role="tab" aria-selected="${tab === k}" data-tab="${k}">${et}${n ? ` <i class="prop-cnt" title="Por revisar">${n}</i>` : ''}</button>`;
     cuerpo.innerHTML = `
       <div class="prop-seg" role="tablist">${pest('equipo', '👥 Equipo', nEq)}${pest('repertorio', '🎵 Repertorio', nRep)}</div>
@@ -3386,7 +3391,7 @@ async function vistaPropuesta(ctx) {
   /** Canciones que se pueden poner ese día (mismas reglas y prioridad que la propuesta). `idx`: la pieza que se cambia. */
   const elegibles = (dId, idx) => {
     const d = diaPor.get(dId);
-    const usadas = new Set();
+    const usadas = new Set(base.usadasMes || []); // borradores viejos no lo traen
     Object.entries(p.repertorio).forEach(([id, l]) => (l || []).forEach((y, k) => { if (!(id === dId && k === idx)) usadas.add(y.cancion_id); }));
     const otraNueva = (p.repertorio[dId] || []).some((y, k) => k !== idx && y.nueva);
     const hoy = diaNum(d.fecha), punt = new Map();
@@ -3415,7 +3420,7 @@ async function vistaPropuesta(ctx) {
           <span class="prop-r">${ICON_RITMO[c.ritmo] || '·'}</span>
           <span class="prop-t"><b>${esc(c.titulo)}</b><small>${esc(txtUltima(histPor.get(c.id)?.ultima_vez))}</small></span></button>`).join('')
         + (ok.length > 40 ? `<p class="prop-nota">${ok.length - 40} más. Usa el buscador.</p>` : '')
-        + (ok.length ? '' : '<p class="prop-nota">No hay canciones elegibles para este día con ese nombre.</p>');
+        + (ok.length ? '' : `<p class="prop-nota">No hay canciones elegibles para este día${q ? ' con ese nombre' : ''}.</p>`);
     };
     busca.oninput = pintarLista;
     lista.onclick = e => { const b = e.target.closest('[data-cancion]'); if (b) alElegir(b.dataset.cancion); };
@@ -3423,7 +3428,7 @@ async function vistaPropuesta(ctx) {
   };
   const hojaAgregar = dId => {
     const d = diaPor.get(dId);
-    if (!d) return;
+    if (!d || d.guardadas) return;
     const body = abrirModal(`＋ Agregar canción · ${diaLargoProp(d.fecha)}`, `
       <p class="ayuda" style="margin-top:0">Primero las que hace más tiempo no se cantan. No aparecen las cantadas en las últimas 4 semanas ni las que ya están en el mes.</p>
       ${buscadorHTML}`);
@@ -3440,7 +3445,7 @@ async function vistaPropuesta(ctx) {
   };
   const hojaPieza = (dId, i) => {
     const d = diaPor.get(dId), x = (p.repertorio[dId] || [])[i];
-    if (!d || !x) return;
+    if (!d || !x || d.guardadas) return;
     const c = canPor.get(x.cancion_id);
     const voces = vocesDe(dId);
     if (x.cantante_id && !voces.includes(x.cantante_id)) voces.push(x.cantante_id);
