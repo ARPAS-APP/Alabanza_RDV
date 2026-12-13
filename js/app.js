@@ -34,6 +34,7 @@ const st = {
   faltaV6: false,       // true si falta ejecutar 006_ritmo.sql
   seguirVivo: true,     // seguir al líder en modo en vivo
   faltaV7: false,       // true si falta ejecutar 007_menciones_push.sql
+  faltaV24: false,      // true si falta ejecutar 024_propuesta_mes.sql
   menNoLeidas: 0,       // menciones sin leer
   canalGlobal: null,    // canal de tiempo real de mis menciones
   historial: null,      // cancion_id -> { ultima_vez, veces_90d, veces_total }
@@ -2333,6 +2334,8 @@ async function cargarTipos() {
     st.faltaV4 = !!r4.error && !esErrorRed(r4.error);
     const r6 = await sb.from('setlist_items').select('ritmo').limit(1);
     st.faltaV6 = !!r6.error && !esErrorRed(r6.error);
+    const r24 = await sb.from('tipos_evento').select('max_canciones').limit(1);
+    st.faltaV24 = !!r24.error && !esErrorRed(r24.error);
   }
 }
 
@@ -2883,8 +2886,79 @@ function reasignarCanciones(piezas, deId, aId, tonos, canciones) {
     : p));
 }
 
-const PROP = { diaLocal, plantillaEquipo, proponerEquipo, topesDe, proponerRepertorio, reasignarCanciones };
+/** Quita de una propuesta guardada lo que ya no existe: puestos con perfil borrado quedan en "Falta"
+ *  (perfil_id null), piezas con canción borrada desaparecen, cantantes borrados quedan sin cantante. */
+function limpiarPropuesta(prop, { perfiles, canciones }) {
+  const equipo = {};
+  Object.entries(prop.equipo || {}).forEach(([id, puestos]) => {
+    equipo[id] = puestos.map((p) => (p.perfil_id && !perfiles.has(p.perfil_id)
+      ? { ...p, perfil_id: null, dirige: false, nuevo: false, fijo: false } : p));
+  });
+  const repertorio = {};
+  Object.entries(prop.repertorio || {}).forEach(([id, piezas]) => {
+    repertorio[id] = piezas.filter((p) => canciones.has(p.cancion_id))
+      .map((p) => (p.cantante_id && !perfiles.has(p.cantante_id) ? { ...p, cantante_id: null } : p));
+  });
+  return { ...prop, equipo, repertorio };
+}
+
+const PROP = { diaLocal, plantillaEquipo, proponerEquipo, topesDe, proponerRepertorio, reasignarCanciones, limpiarPropuesta };
 // <<< PROPUESTA
+
+// ---------- propuesta del mes: datos y borrador en el celular ----------
+const claveBorrador = mes => 'arpas.propuesta.' + mes;
+function guardarBorrador(p) {
+  try { localStorage.setItem(claveBorrador(p.mes), JSON.stringify(p)); } catch { /* sin espacio: se pierde el borrador */ }
+}
+function leerBorrador(mes) {
+  try { return JSON.parse(localStorage.getItem(claveBorrador(mes)) || 'null'); } catch { return null; }
+}
+function borrarBorrador(mes) {
+  try { localStorage.removeItem(claveBorrador(mes)); } catch { /* nada */ }
+}
+
+/** Reúne los datos del mes y de los 3 meses anteriores, y arma la propuesta de equipo y repertorio. */
+async function armarPropuesta(mes, tipoIds) {
+  const [ini, fin] = rangoMes(mes);
+  const hIni = new Date(ini.getFullYear(), ini.getMonth() - 3, 1);
+  const ultimo = new Date(fin.getFullYear(), fin.getMonth(), fin.getDate() - 1);
+  const sinRechazados = d => ({ ...d, asignaciones: (d.asignaciones || []).filter(a => a.estado !== 'rechazado') });
+  const selMes = `id, fecha, tipo_evento_id, asignaciones(${SEL_ASIG()}), items:setlist_items(cancion_id, cantante_id${st.faltaV24 ? '' : ', backup'})`;
+  const selHist = `id, fecha, tipo_evento_id, asignaciones(${SEL_ASIG()}), items:setlist_items(cancion_id, cantante_id${st.faltaV6 ? '' : ', ritmo'}, cancion:canciones(ritmo))`;
+  const [rMes, rHist, rCan, historial, rTon, indisp] = await Promise.all([
+    sb.from('setlists').select(selMes).in('tipo_evento_id', tipoIds).gte('fecha', isoSinMs(ini)).lt('fecha', isoSinMs(fin)).order('fecha'),
+    sb.from('setlists').select(selHist).in('tipo_evento_id', tipoIds).gte('fecha', isoSinMs(hIni)).lt('fecha', isoSinMs(ini)).order('fecha'),
+    sb.from('canciones').select('id, titulo, tono_original, ritmo'),
+    cargarHistorial(),
+    sb.from('tonos_cantante').select('cancion_id, cantante_id, tono'),
+    cargarIndisp(claveDia(ini), claveDia(ultimo)),
+  ]);
+  for (const r of [rMes, rHist, rCan, rTon]) if (r.error) throw r.error;
+
+  const dias = (rMes.data || []).map(sinRechazados);
+  const histDias = (rHist.data || []).map(sinRechazados);
+  const histItems = histDias.flatMap(d => (d.items || []).map(it => ({
+    setlist_id: d.id, fecha: d.fecha, tipo_evento_id: d.tipo_evento_id,
+    cancion_id: it.cancion_id, cantante_id: it.cantante_id, ritmo: it.ritmo || it.cancion?.ritmo || null,
+  })));
+  const canciones = rCan.data || [], tonos = rTon.data || [];
+  const hist = [...historial.values()];
+  const perfiles = aprobados();
+  const equipo = PROP.proponerEquipo({ dias, hist: histDias, perfiles, indisp });
+  const repertorio = PROP.proponerRepertorio({
+    dias, equipo, tipos: st.tipos, canciones, historial: hist, histItems, tonos, histDias,
+  });
+  return {
+    mes, creada: new Date().toISOString(),
+    dias: dias.map(d => ({ id: d.id, fecha: d.fecha, tipo_evento_id: d.tipo_evento_id })),
+    equipo, repertorio,
+    base: {
+      canciones, historial: hist, tonos, indisp,
+      histEquipo: histDias.map(d => ({ id: d.id, fecha: d.fecha, tipo_evento_id: d.tipo_evento_id,
+        asignaciones: d.asignaciones.map(a => ({ perfil_id: a.perfil_id, rol: a.rol, dirige: !!a.dirige })) })),
+    },
+  };
+}
 
 // ---------- modal: generar mes ----------
 function modalGenerarMes(mes) {
@@ -2897,6 +2971,7 @@ function modalGenerarMes(mes) {
       ${rec.map(t => `<label class="check"><input type="checkbox" name="t" value="${t.id}" checked>
         ${esc(t.emoji)} ${esc(t.nombre)} — todos los ${DIAS_SEM[t.dia_semana].toLowerCase()} ${t.hora ? t.hora.slice(0, 5) : '(sin hora)'}${t.ensayo_hora ? ` · ensayo ${t.ensayo_dia_semana == null ? 'mismo día' : DIAS_SEM[t.ensayo_dia_semana].toLowerCase()} ${t.ensayo_hora.slice(0, 5)}` : ''}</label>`).join('')}
       <p class="ayuda">Los días que ya existan no se duplican. Después puedes editar cada día.</p>
+      <label class="check"><input type="checkbox" name="proponer" checked> Proponer equipo y canciones</label>
       <button class="btn prim blk" type="submit">Generar</button>
     </form>`);
   const form = $('#fGen', body);
@@ -2906,6 +2981,8 @@ function modalGenerarMes(mes) {
       const fd = new FormData(form);
       const elegidos = rec.filter(t => fd.getAll('t').includes(t.id));
       const m = fd.get('mes');
+      const proponer = fd.get('proponer') != null && elegidos.length > 0;
+      if (proponer && leerBorrador(m) && !confirm('Ya tienes una propuesta sin confirmar de este mes. ¿Reemplazarla?')) return;
       const [ini, fin] = rangoMes(m);
       const { data: existentes, error: e1 } = await sb.from('setlists').select('tipo_evento_id, fecha')
         .gte('fecha', isoSinMs(ini)).lt('fecha', isoSinMs(fin));
@@ -2924,9 +3001,19 @@ function modalGenerarMes(mes) {
           });
         }
       }
-      if (!filas.length) { cerrarModal(); return toast('Ese mes ya estaba generado'); }
-      const { error } = await sb.from('setlists').insert(filas);
-      if (error) return fallo(error, 'Generar');
+      if (!filas.length && !proponer) { cerrarModal(); return toast('Ese mes ya estaba generado'); }
+      if (filas.length) {
+        const { error } = await sb.from('setlists').insert(filas);
+        if (error) return fallo(error, 'Generar');
+      }
+      if (proponer) {
+        let p;
+        try { p = await armarPropuesta(m, elegidos.map(t => t.id)); } catch (err) { return fallo(err, 'Propuesta'); }
+        guardarBorrador(p); cerrarModal();
+        toast(filas.length ? `Se crearon ${filas.length} días` : 'Propuesta lista');
+        location.hash = '#/propuesta?mes=' + m;
+        return;
+      }
       cerrarModal(); toast(`Se crearon ${filas.length} días`);
       const destino = `#/agenda?mes=${m}`;
       if (location.hash === destino) rutear(); else location.hash = destino;

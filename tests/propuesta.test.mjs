@@ -343,3 +343,25 @@ test('tipo con días sin canciones: mediana 0 no propone', () => {
   // sin histDias se mantiene lo de antes: solo cuentan los días con canciones
   assert.equal(PROP.proponerRepertorio(base)[dias[0].id].length, 3);
 });
+
+test('limpiarPropuesta descarta ids desconocidos', () => {
+  const prop = {
+    mes: '2026-12',
+    dias: [{ id: 'd1' }],
+    equipo: { d1: [
+      { perfil_id: 'v1', rol: 'voz', dirige: true, nuevo: false, fijo: false },
+      { perfil_id: 'borrado', rol: 'piano', dirige: false, nuevo: true, fijo: false },
+    ] },
+    repertorio: { d1: [
+      { cancion_id: 'c1', cantante_id: 'v1', tono: 'A', backup: false },
+      { cancion_id: 'cborrada', cantante_id: 'v1', tono: 'G', backup: false },
+      { cancion_id: 'c2', cantante_id: 'borrado', tono: 'D', backup: true },
+    ] },
+  };
+  const out = PROP.limpiarPropuesta(prop, { perfiles: new Set(['v1']), canciones: new Set(['c1', 'c2']) });
+  assert.equal(out.equipo.d1[0].perfil_id, 'v1');
+  assert.equal(out.equipo.d1[1].perfil_id, null);
+  assert.equal(out.equipo.d1[1].rol, 'piano');
+  assert.deepEqual(out.repertorio.d1.map((p) => [p.cancion_id, p.cantante_id]), [['c1', 'v1'], ['c2', null]]);
+  assert.equal(prop.equipo.d1[1].perfil_id, 'borrado'); // no muta
+});
