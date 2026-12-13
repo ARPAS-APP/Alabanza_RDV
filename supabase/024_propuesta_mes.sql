@@ -7,7 +7,9 @@
 --     UNA transacción (equipo + repertorio de cada día) y manda UN solo aviso
 --     por persona ("Te tocan N días en <mes>") en vez de uno por fila.
 --   · avisar_push(): no avisa por fila si la transacción pidió silencio.
--- Requiere: 008_push_avisos.sql y 018_disc_notificaciones.sql (y la función avisos-disc).
+--   · restaurar_repertorio(): restaura también versiones guardadas antes de "backup".
+-- Requiere: 008_push_avisos.sql, 013_historial_repertorio.sql y 018_disc_notificaciones.sql
+-- (y la función avisos-disc).
 -- DESPUÉS DE EJECUTAR: vuelve a publicar la Edge Function "avisos-disc"
 -- (tiene el nuevo tipo "mes_alabanza").
 -- Se puede volver a ejecutar sin romper nada.
@@ -19,6 +21,8 @@ alter table public.tipos_evento add column if not exists backups smallint not nu
 alter table public.setlist_items add column if not exists backup boolean not null default false;
 
 -- Valores iniciales (solo si todavía no se han definido)
+-- Ojo: solo miran max_canciones null. "Sin tope" también se guarda como null, así que
+-- volver a ejecutar este archivo pone otra vez 10 (domingo) o 3 (miércoles) donde se eligió "Sin tope".
 update public.tipos_evento set max_canciones = 10, backups = 2
   where recurrente and dia_semana = 0 and max_canciones is null;
 update public.tipos_evento set max_canciones = 3
@@ -154,8 +158,13 @@ begin
         continue;
       end if;
 
+      -- Dirige solo si el día todavía no tiene quien dirija (nunca dos líderes)
       insert into public.asignaciones (setlist_id, perfil_id, rol, dirige, estado)
-      values (s.id, v_perfil, v_rol, coalesce((a->>'dirige')::boolean, false), 'pendiente');
+      values (s.id, v_perfil, v_rol,
+              coalesce((a->>'dirige')::boolean, false)
+                and not exists (select 1 from public.asignaciones x
+                                 where x.setlist_id = s.id and x.dirige and x.estado <> 'rechazado'),
+              'pendiente');
       v_asig := v_asig + 1;
 
       -- Cuenta cada día nuevo una sola vez por persona
@@ -167,15 +176,11 @@ begin
     end loop;
   end loop;
 
-  -- Un solo aviso por persona, por la función avisos-disc
+  -- Un solo aviso por persona, por la función avisos-disc (llamar_avisos_disc, de 018:
+  -- si el aviso falla solo deja un warning y nunca impide guardar)
   if v_conteos <> '{}'::jsonb then
-    perform net.http_post(
-      url     := 'https://xkzdtxughatqjoumrfgi.supabase.co/functions/v1/avisos-disc',
-      headers := jsonb_build_object(
-        'Content-Type', 'application/json',
-        'x-push-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'push_secret')),
-      body    := jsonb_build_object('tipo', 'mes_alabanza', 'mes', p->>'mes', 'conteos', v_conteos)
-    );
+    perform public.llamar_avisos_disc(
+      jsonb_build_object('tipo', 'mes_alabanza', 'mes', p->>'mes', 'conteos', v_conteos));
   end if;
 
   perform set_config('arpas.sin_push', '', true);
@@ -189,3 +194,35 @@ end $$;
 
 revoke all on function public.confirmar_propuesta(jsonb) from public, anon;
 grant execute on function public.confirmar_propuesta(jsonb) to authenticated;
+
+-- 4. Restaurar una versión del 🕒 Historial (misma función de 013_historial_repertorio.sql).
+-- Las versiones guardadas antes de esta actualización no traen "backup"; sin esto la
+-- restauración fallaba (backup no puede ser null). Cada canción sin "backup" vuelve como no backup.
+create or replace function public.restaurar_repertorio(p_version uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare h historial_repertorio;
+begin
+  if not public.es_admin() then raise exception 'Solo un admin puede restaurar el repertorio'; end if;
+  select * into h from historial_repertorio where id = p_version;
+  if not found then raise exception 'Esa versión ya no existe'; end if;
+
+  perform set_config('app.restaurando', p_version::text, true);
+  create temp table if not exists _rep_restaurar (like public.setlist_items) on commit drop;
+  delete from _rep_restaurar;
+  insert into _rep_restaurar select * from jsonb_populate_recordset(null::public.setlist_items,
+    (select coalesce(jsonb_agg(jsonb_build_object('backup', false) || x order by o), '[]'::jsonb)
+       from jsonb_array_elements(h.items) with ordinality as e(x, o)));                    -- versiones sin "backup"
+  delete from _rep_restaurar where cancion_id not in (select id from canciones);           -- canciones borradas
+  update _rep_restaurar set cantante_id = null
+    where cantante_id is not null and cantante_id not in (select id from profiles);         -- personas borradas
+  update _rep_restaurar set setlist_id = h.setlist_id;
+
+  delete from setlist_items where setlist_id = h.setlist_id;
+  insert into setlist_items select * from _rep_restaurar;
+  perform set_config('app.restaurando', '', true);
+
+  insert into historial_repertorio (setlist_id, autor_id, items, restaurado_de)
+  values (h.setlist_id, auth.uid(), _repertorio_json(h.setlist_id), p_version);
+end $$;
+revoke all on function public.restaurar_repertorio(uuid) from public, anon;
+grant execute on function public.restaurar_repertorio(uuid) to authenticated;

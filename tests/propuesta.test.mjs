@@ -407,3 +407,74 @@ test('payloadPropuesta: cupos cuenta fijos y propuestos (1 fijo + 2 nuevos = 3)'
   assert.deepEqual(d.cupos, { voz: 3 });
   assert.deepEqual(d.asignaciones.map((a) => a.perfil_id), ['v2', 'v3']);
 });
+
+// --- correcciones de la revisión final ---
+test('dirige: una voz fija no se elige; la voz propuesta dirige', () => {
+  const dias = [dia(dom('2026-12-06'), 'dom', [asig('v1', 'voz'), asig('v2', 'voz')])];
+  const res = PROP.proponerEquipo({ dias, hist: historia(), perfiles, indisp: [] });
+  const voces = res[dias[0].id].filter((p) => p.rol === 'voz');
+  assert.equal(voces.length, 3);
+  const dirigen = voces.filter((p) => p.dirige);
+  assert.equal(dirigen.length, 1);
+  assert.equal(dirigen[0].fijo, false);
+  assert.ok(!['v1', 'v2'].includes(dirigen[0].perfil_id));
+});
+
+test('dirige: todas las voces fijas y sin líder, nadie dirige', () => {
+  const dias = [dia(mie('2026-12-09'), 'mie', [asig('v3', 'voz'), asig('v4', 'voz')])];
+  const res = PROP.proponerEquipo({ dias, hist: historia(), perfiles, indisp: [] });
+  const voces = res[dias[0].id].filter((p) => p.rol === 'voz');
+  assert.equal(voces.length, 2);
+  assert.ok(voces.every((p) => p.fijo && !p.dirige));
+});
+
+test('quien dijo "No puedo" no se propone ese día, sí los otros', () => {
+  const dias = diasDic();
+  const res = PROP.proponerEquipo({ dias, hist: historia(), perfiles, indisp: [], bloqueados: { [dias[0].id]: ['v1', 'p1'] } });
+  assert.ok(!res[dias[0].id].some((p) => p.perfil_id === 'v1' || p.perfil_id === 'p1'));
+  assert.equal(res[dias[0].id].filter((p) => p.rol === 'voz' && p.perfil_id).length, 3);
+  assert.equal(res[dias[0].id].find((p) => p.rol === 'piano').perfil_id, null); // único pianista: Falta
+  assert.ok(dias.slice(1).some((d) => res[d.id].some((p) => p.perfil_id === 'v1')));
+  assert.equal(res[dias[1].id].find((p) => p.rol === 'piano').perfil_id, 'p1');
+});
+
+test('desempate por última vez cuenta lo ya propuesto', () => {
+  // b1 sirvió hace más; b2 ya tiene un día fijo en el mes (20/12)
+  const hist = [dia(dom('2026-10-04'), 'dom', [asig('b1', 'bajo')]), dia(dom('2026-11-22'), 'dom', [asig('b2', 'bajo')])];
+  const dias = [dia(dom('2026-12-06'), 'dom'), dia(dom('2026-12-13'), 'dom'), dia(dom('2026-12-20'), 'dom', [asig('b2', 'bajo')])];
+  const res = PROP.proponerEquipo({ dias, hist, perfiles, indisp: [] });
+  const bajo = (d) => res[d.id].find((p) => p.rol === 'bajo').perfil_id;
+  assert.equal(bajo(dias[0]), 'b1'); // menos días en el mes
+  // 13/12: empate en días (1 y 1); b1 ya quedó propuesto el 6/12, b2 sirvió el 22/11
+  assert.equal(bajo(dias[1]), 'b2');
+});
+
+test('historialConProximas toma la fecha más tardía y agrega las nuevas', () => {
+  const h = PROP.historialConProximas(
+    [{ cancion_id: 'a', ultima_vez: '2026-11-01T15:30:00.000Z', veces_90d: 3 },
+      { cancion_id: 'b', ultima_vez: '2026-12-01T15:30:00.000Z', veces_90d: 1 }],
+    [{ cancion_id: 'a', fecha: '2026-11-29T15:30:00.000Z' }, { cancion_id: 'b', fecha: '2026-11-20T15:30:00.000Z' },
+      { cancion_id: 'c', fecha: '2026-11-25T01:00:00.000Z' }]);
+  const por = Object.fromEntries(h.map((x) => [x.cancion_id, x]));
+  assert.deepEqual(por.a, { cancion_id: 'a', ultima_vez: '2026-11-29T15:30:00.000Z', veces_90d: 3 });
+  assert.equal(por.b.ultima_vez, '2026-12-01T15:30:00.000Z');
+  assert.deepEqual(por.c, { cancion_id: 'c', ultima_vez: '2026-11-25T01:00:00.000Z', veces_90d: 0 });
+  assert.deepEqual(PROP.historialConProximas(null, null), []);
+});
+
+test('regla de 4 semanas con canciones guardadas antes del mes', () => {
+  const canciones = catalogo();
+  const base = historialDe(canciones, '2026-09-01T15:30:00.000Z', 9).map((h) =>
+    (['r01', 'r02'].includes(h.cancion_id) ? { ...h, veces_90d: 0 } : h));
+  // r01 y r02 serían las primeras; r01 está guardada el 29/11 (entre hoy y el mes)
+  const sinProx = repertorio({ canciones, historial: base });
+  assert.ok(Object.values(sinProx).flat().some((p) => p.cancion_id === 'r01'));
+  const historial = PROP.historialConProximas(base, [{ cancion_id: 'r01', fecha: dom('2026-11-29') }]);
+  const dias = diasDic();
+  const res = repertorio({ dias, canciones, historial });
+  dias.forEach((d) => {
+    const dif = (Date.parse(PROP.diaLocal(d.fecha)) - Date.parse('2026-11-29')) / 864e5;
+    if (dif < 28) assert.ok(!res[d.id].some((p) => p.cancion_id === 'r01'), `r01 el ${d.fecha}`);
+  });
+  assert.ok(res[dias[0].id].some((p) => p.cancion_id === 'r02'));
+});

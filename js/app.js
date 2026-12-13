@@ -191,7 +191,7 @@ const opcionesInstrumento = sel => Object.entries(INSTRUMENTOS)
   .map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
 
 const opcionesTono = (sel, lista = TODOS_LOS_TONOS, vacio = 'Sin definir') =>
-  `<option value="">${vacio}</option>` + lista.map(t => `<option value="${t}" ${t === sel ? 'selected' : ''}>${esc(tonoTxt(t))}</option>`).join('');
+  `<option value="">${vacio}</option>` + lista.map(t => `<option value="${esc(t)}"${t === sel ? 'selected' : ''}>${esc(tonoTxt(t))}</option>`).join('');
 
 // ---------- modal ----------
 const dlg = $('#modal');
@@ -2624,8 +2624,9 @@ function plantillaEquipo(hist) {
   return res;
 }
 
-/** Propone el equipo de cada día. Devuelve { [setlistId]: Puesto[] }. */
-function proponerEquipo({ dias, hist, perfiles, indisp }) {
+/** Propone el equipo de cada día. Devuelve { [setlistId]: Puesto[] }.
+ *  `bloqueados` (opcional): { [setlistId]: perfil_id[] } que dijeron "No puedo" ese día; ahí no se proponen. */
+function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados }) {
   const plantilla = plantillaEquipo(hist);
   const porId = new Map((perfiles || []).map((p) => [p.id, p]));
   const nombre = (id) => (porId.get(id)?.nombre || '').toLocaleLowerCase('es');
@@ -2673,6 +2674,7 @@ function proponerEquipo({ dias, hist, perfiles, indisp }) {
     const quiere = plantilla[tipo] || {};
     const puestos = [];
     const usados = new Set();
+    const bloq = new Set((bloqueados || {})[d.id] || []);
 
     (d.asignaciones || []).forEach((a) => {
       usados.add(a.perfil_id);
@@ -2683,7 +2685,7 @@ function proponerEquipo({ dias, hist, perfiles, indisp }) {
     roles.forEach((rol) => {
       const faltan = quiere[rol] - puestos.filter((p) => p.rol === rol && p.fijo).length;
       for (let i = 0; i < faltan; i++) {
-        const libre = (id) => porId.has(id) && !usados.has(id) && !noDisponible(id, f);
+        const libre = (id) => porId.has(id) && !usados.has(id) && !noDisponible(id, f) && !bloq.has(id);
         let nuevo = false;
         let cands = [...(candHist[`${tipo}|${rol}`] || [])].filter(libre).sort(comparar);
         if (!cands.length) {
@@ -2697,12 +2699,14 @@ function proponerEquipo({ dias, hist, perfiles, indisp }) {
         const id = cands[0];
         usados.add(id);
         carga[id] = (carga[id] || 0) + 1;
+        if (!ultimoServicio[id] || f > ultimoServicio[id]) ultimoServicio[id] = f; // cuenta lo ya propuesto
         puestos.push({ perfil_id: id, rol, dirige: false, nuevo, fijo: false });
       }
     });
 
-    // Quién dirige: si ya hay uno fijo se queda; si no, rota entre las voces.
-    const voces = puestos.filter((p) => p.rol === 'voz' && p.perfil_id);
+    // Quién dirige: si ya hay uno fijo se queda; si no, rota entre las voces propuestas
+    // (una voz fija no cambia: confirmar_propuesta no la manda, y el 👑 se perdería).
+    const voces = puestos.filter((p) => p.rol === 'voz' && p.perfil_id && !p.fijo);
     if (voces.length && !puestos.some((p) => p.dirige)) {
       const dirigieron = voces.filter((p) => dirigioTipo[tipo]?.has(p.perfil_id));
       let elegida;
@@ -2882,6 +2886,18 @@ function proponerRepertorio({ dias, equipo, tipos, canciones, historial, histIte
   return res;
 }
 
+/** Historial para la regla de 4 semanas, sumando lo ya guardado entre hoy y el inicio del mes
+ *  (`proximas` = [{ cancion_id, fecha }]): cada canción toma la fecha más tardía como `ultima_vez`. */
+function historialConProximas(historial, proximas) {
+  const res = new Map((historial || []).map((h) => [h.cancion_id, h]));
+  (proximas || []).forEach(({ cancion_id, fecha }) => {
+    const h = res.get(cancion_id);
+    if (!h) res.set(cancion_id, { cancion_id, ultima_vez: fecha, veces_90d: 0 });
+    else if (!h.ultima_vez || new Date(fecha) > new Date(h.ultima_vez)) res.set(cancion_id, { ...h, ultima_vez: fecha });
+  });
+  return [...res.values()];
+}
+
 /** Las canciones de la voz que sale pasan a la que entra, con su tono (o el original marcado). */
 function reasignarCanciones(piezas, deId, aId, tonos, canciones) {
   return (piezas || []).map((p) => (p.cantante_id === deId
@@ -2923,7 +2939,7 @@ function payloadPropuesta(p) {
   return { mes: p.mes, dias };
 }
 
-const PROP = { diaLocal, plantillaEquipo, proponerEquipo, topesDe, proponerRepertorio, reasignarCanciones, limpiarPropuesta, payloadPropuesta };
+const PROP = { diaLocal, plantillaEquipo, proponerEquipo, topesDe, proponerRepertorio, historialConProximas, reasignarCanciones, limpiarPropuesta, payloadPropuesta };
 // <<< PROPUESTA
 
 // ---------- propuesta del mes: datos y borrador en el celular ----------
@@ -2946,7 +2962,10 @@ async function armarPropuesta(mes, tipoIds) {
   const sinRechazados = d => ({ ...d, asignaciones: (d.asignaciones || []).filter(a => a.estado !== 'rechazado') });
   const selMes = `id, fecha, tipo_evento_id, asignaciones(${SEL_ASIG()}), items:setlist_items(cancion_id, cantante_id${st.faltaV24 ? '' : ', backup'})`;
   const selHist = `id, fecha, tipo_evento_id, asignaciones(${SEL_ASIG()}), items:setlist_items(cancion_id, cantante_id${st.faltaV6 ? '' : ', ritmo, cancion:canciones(ritmo)'})`;
-  const [rMes, rHist, rCan, rTodos, historial, rTon, indisp] = await Promise.all([
+  // Días entre hoy y el inicio del mes: sus canciones guardadas cuentan para la regla de 4 semanas
+  // (historial_canciones solo cuenta días pasados).
+  const hoy0 = new Date(); hoy0.setHours(0, 0, 0, 0);
+  const [rMes, rHist, rCan, rTodos, historial, rTon, indisp, rProx] = await Promise.all([
     sb.from('setlists').select(selMes).in('tipo_evento_id', tipoIds).gte('fecha', isoSinMs(ini)).lt('fecha', isoSinMs(fin)).order('fecha'),
     sb.from('setlists').select(selHist).in('tipo_evento_id', tipoIds).gte('fecha', isoSinMs(hIni)).lt('fecha', isoSinMs(ini)).order('fecha'),
     sb.from('canciones').select('id, titulo, tono_original' + (st.faltaV6 ? '' : ', ritmo')),
@@ -2954,9 +2973,18 @@ async function armarPropuesta(mes, tipoIds) {
     cargarHistorial(),
     sb.from('tonos_cantante').select('cancion_id, cantante_id, tono'),
     cargarIndisp(claveDia(ini), claveDia(ultimo)),
+    hoy0 < ini
+      ? sb.from('setlists').select('fecha, items:setlist_items(cancion_id)').gte('fecha', isoSinMs(hoy0)).lt('fecha', isoSinMs(ini))
+      : Promise.resolve({ data: [] }),
   ]);
-  for (const r of [rMes, rHist, rCan, rTodos, rTon]) if (r.error) throw r.error;
+  for (const r of [rMes, rHist, rCan, rTodos, rTon, rProx]) if (r.error) throw r.error;
 
+  // Quien dijo "No puedo" a un día no se vuelve a proponer para ese mismo día.
+  const bloqueados = {};
+  (rMes.data || []).forEach(d => (d.asignaciones || []).forEach(a => {
+    if (a.estado === 'rechazado') (bloqueados[d.id] ||= []).push(a.perfil_id);
+  }));
+  const proximas = (rProx.data || []).flatMap(d => (d.items || []).map(it => ({ cancion_id: it.cancion_id, fecha: d.fecha })));
   const dias = (rMes.data || []).map(sinRechazados);
   const histDias = (rHist.data || []).map(sinRechazados);
   const histItems = histDias.flatMap(d => (d.items || []).map(it => ({
@@ -2969,9 +2997,10 @@ async function armarPropuesta(mes, tipoIds) {
   const canciones = rCan.data || [], tonos = rTon.data || [];
   const hist = [...historial.values()];
   const perfiles = aprobados();
-  const equipo = PROP.proponerEquipo({ dias, hist: histDias, perfiles, indisp });
+  const equipo = PROP.proponerEquipo({ dias, hist: histDias, perfiles, indisp, bloqueados });
   const repertorio = PROP.proponerRepertorio({
-    dias: [...dias, ...otros], equipo, tipos: st.tipos, canciones, historial: hist, histItems, tonos, histDias,
+    dias: [...dias, ...otros], equipo, tipos: st.tipos, canciones,
+    historial: PROP.historialConProximas(hist, proximas), histItems, tonos, histDias,
   });
   return {
     mes, creada: new Date().toISOString(),
@@ -2980,6 +3009,8 @@ async function armarPropuesta(mes, tipoIds) {
     equipo, repertorio,
     base: {
       canciones, historial: hist, tonos, indisp,
+      // canciones guardadas entre hoy y el inicio del mes (regla de 4 semanas al cambiar o agregar)
+      proximas,
       // canciones ya guardadas en cualquier día del mes (todos los tipos): no se ofrecen al cambiar o agregar
       usadasMes: [...new Set((rTodos.data || []).flatMap(d => (d.items || []).map(it => it.cancion_id)))],
       histEquipo: histDias.map(d => ({ id: d.id, fecha: d.fecha, tipo_evento_id: d.tipo_evento_id,
@@ -3242,6 +3273,8 @@ async function vistaPropuesta(ctx) {
   const diaPor = new Map(dias.map(d => [d.id, d]));
   const canPor = new Map((base.canciones || []).map(c => [c.id, c]));
   const histPor = new Map((base.historial || []).map(h => [h.cancion_id, h]));
+  // Para la regla de 4 semanas: también lo guardado entre hoy y el inicio del mes (borradores viejos no lo traen)
+  const histRegla = new Map(PROP.historialConProximas(base.historial, base.proximas).map(h => [h.cancion_id, h]));
   const sirvio = new Set(); // `${tipo}|${rol}|${perfil}` en los 3 meses anteriores
   (base.histEquipo || []).forEach(d => (d.asignaciones || []).forEach(a => sirvio.add(`${d.tipo_evento_id}|${a.rol}|${a.perfil_id}`)));
   let tab = ctx.q.get('tab') === 'repertorio' ? 'repertorio' : 'equipo';
@@ -3429,7 +3462,7 @@ async function vistaPropuesta(ctx) {
     const hoy = diaNum(d.fecha), punt = new Map();
     return (base.canciones || []).filter(c => {
       if (usadas.has(c.id)) return false;
-      const h = histPor.get(c.id);
+      const h = histRegla.get(c.id);
       if (!h?.ultima_vez) { punt.set(c.id, 10000 - 10 * (h?.veces_90d || 0)); return !otraNueva; } // máximo 1 nunca cantada por día
       const desde = hoy - diaNum(h.ultima_vez);
       punt.set(c.id, desde - 10 * (h.veces_90d || 0));
@@ -3438,7 +3471,7 @@ async function vistaPropuesta(ctx) {
   };
   const nuevaPieza = (cid, cantante, backup) => ({
     cancion_id: cid, cantante_id: cantante, ...tonoPropuesto(cid, cantante, base.tonos, base.canciones),
-    backup, ritmo: canPor.get(cid)?.ritmo || null, nueva: !histPor.get(cid)?.ultima_vez,
+    backup, ritmo: canPor.get(cid)?.ritmo || null, nueva: !histRegla.get(cid)?.ultima_vez,
   });
   /** Buscador + lista de elegibles dentro de una hoja; `alElegir(cancion_id)`. */
   const buscadorHTML = '<input type="search" id="propBusca" placeholder="Buscar canción…" autocomplete="off"><div class="prop-busca-lista" id="propLista"></div>';
