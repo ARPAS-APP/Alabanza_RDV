@@ -2908,7 +2908,7 @@ const PROP = { diaLocal, plantillaEquipo, proponerEquipo, topesDe, proponerReper
 // ---------- propuesta del mes: datos y borrador en el celular ----------
 const claveBorrador = mes => 'arpas.propuesta.' + mes;
 function guardarBorrador(p) {
-  try { localStorage.setItem(claveBorrador(p.mes), JSON.stringify(p)); } catch { /* sin espacio: se pierde el borrador */ }
+  try { localStorage.setItem(claveBorrador(p.mes), JSON.stringify(p)); return true; } catch { return false; }
 }
 function leerBorrador(mes) {
   try { return JSON.parse(localStorage.getItem(claveBorrador(mes)) || 'null'); } catch { return null; }
@@ -2924,16 +2924,17 @@ async function armarPropuesta(mes, tipoIds) {
   const ultimo = new Date(fin.getFullYear(), fin.getMonth(), fin.getDate() - 1);
   const sinRechazados = d => ({ ...d, asignaciones: (d.asignaciones || []).filter(a => a.estado !== 'rechazado') });
   const selMes = `id, fecha, tipo_evento_id, asignaciones(${SEL_ASIG()}), items:setlist_items(cancion_id, cantante_id${st.faltaV24 ? '' : ', backup'})`;
-  const selHist = `id, fecha, tipo_evento_id, asignaciones(${SEL_ASIG()}), items:setlist_items(cancion_id, cantante_id${st.faltaV6 ? '' : ', ritmo'}, cancion:canciones(ritmo))`;
-  const [rMes, rHist, rCan, historial, rTon, indisp] = await Promise.all([
+  const selHist = `id, fecha, tipo_evento_id, asignaciones(${SEL_ASIG()}), items:setlist_items(cancion_id, cantante_id${st.faltaV6 ? '' : ', ritmo'}, ${st.faltaV6 ? '' : ', cancion:canciones(ritmo)'})`;
+  const [rMes, rHist, rCan, rTodos, historial, rTon, indisp] = await Promise.all([
     sb.from('setlists').select(selMes).in('tipo_evento_id', tipoIds).gte('fecha', isoSinMs(ini)).lt('fecha', isoSinMs(fin)).order('fecha'),
     sb.from('setlists').select(selHist).in('tipo_evento_id', tipoIds).gte('fecha', isoSinMs(hIni)).lt('fecha', isoSinMs(ini)).order('fecha'),
-    sb.from('canciones').select('id, titulo, tono_original, ritmo'),
+    sb.from('canciones').select('id, titulo, tono_original' + (st.faltaV6 ? '' : ', ritmo')),
+    sb.from('setlists').select('id, fecha, items:setlist_items(cancion_id)').gte('fecha', isoSinMs(ini)).lt('fecha', isoSinMs(fin)),
     cargarHistorial(),
     sb.from('tonos_cantante').select('cancion_id, cantante_id, tono'),
     cargarIndisp(claveDia(ini), claveDia(ultimo)),
   ]);
-  for (const r of [rMes, rHist, rCan, rTon]) if (r.error) throw r.error;
+  for (const r of [rMes, rHist, rCan, rTodos, rTon]) if (r.error) throw r.error;
 
   const dias = (rMes.data || []).map(sinRechazados);
   const histDias = (rHist.data || []).map(sinRechazados);
@@ -2941,12 +2942,15 @@ async function armarPropuesta(mes, tipoIds) {
     setlist_id: d.id, fecha: d.fecha, tipo_evento_id: d.tipo_evento_id,
     cancion_id: it.cancion_id, cantante_id: it.cantante_id, ritmo: it.ritmo || it.cancion?.ritmo || null,
   })));
+  // Canciones ya guardadas en días de otros tipos del mes: cuentan como usadas, sin entrar a la propuesta.
+  const propios = new Set(dias.map(d => d.id));
+  const otros = (rTodos.data || []).filter(d => !propios.has(d.id) && (d.items || []).length);
   const canciones = rCan.data || [], tonos = rTon.data || [];
   const hist = [...historial.values()];
   const perfiles = aprobados();
   const equipo = PROP.proponerEquipo({ dias, hist: histDias, perfiles, indisp });
   const repertorio = PROP.proponerRepertorio({
-    dias, equipo, tipos: st.tipos, canciones, historial: hist, histItems, tonos, histDias,
+    dias: [...dias, ...otros], equipo, tipos: st.tipos, canciones, historial: hist, histItems, tonos, histDias,
   });
   return {
     mes, creada: new Date().toISOString(),
@@ -3009,7 +3013,8 @@ function modalGenerarMes(mes) {
       if (proponer) {
         let p;
         try { p = await armarPropuesta(m, elegidos.map(t => t.id)); } catch (err) { return fallo(err, 'Propuesta'); }
-        guardarBorrador(p); cerrarModal();
+        if (!guardarBorrador(p)) return toast('No se pudo guardar la propuesta en este celular', true);
+        cerrarModal();
         toast(filas.length ? `Se crearon ${filas.length} días` : 'Propuesta lista');
         location.hash = '#/propuesta?mes=' + m;
         return;
