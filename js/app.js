@@ -2905,14 +2905,19 @@ function limpiarPropuesta(prop, { perfiles, canciones }) {
 
 /** Carga de confirmar_propuesta: solo puestos propuestos (no fijos, con persona) y días sin repertorio guardado. */
 function payloadPropuesta(p) {
-  const dias = (p.dias || []).map((d) => ({
-    setlist_id: d.id,
-    asignaciones: ((p.equipo || {})[d.id] || []).filter((x) => !x.fijo && x.perfil_id)
+  const dias = (p.dias || []).map((d) => {
+    const puestos = ((p.equipo || {})[d.id] || []).filter((x) => x.perfil_id);
+    const cupos = {}; // total de puestos por rol (fijos + propuestos): el servidor no llena más que esto
+    puestos.forEach((x) => { cupos[x.rol] = (cupos[x.rol] || 0) + 1; });
+    return {
+    setlist_id: d.id, cupos,
+    asignaciones: puestos.filter((x) => !x.fijo)
       .map((x) => ({ perfil_id: x.perfil_id, rol: x.rol, dirige: !!x.dirige })),
     items: d.guardadas ? [] : (((p.repertorio || {})[d.id]) || []).map((x, i) => ({
       cancion_id: x.cancion_id, cantante_id: x.cantante_id || null, tono: x.tono || null, backup: !!x.backup, orden: i,
     })),
-  }));
+    };
+  });
   return { mes: p.mes, dias };
 }
 
@@ -3562,12 +3567,13 @@ async function confirmarPropuesta(p) {
     const det = o.que === 'persona' || o.que === 'puesto' ? quien + ': ' + (o.detalle || '').toLowerCase() : o.detalle;
     return '<li><b>' + esc(dia) + '</b>: ' + esc(det) + '</li>';
   }).join('');
-  const body = abrirModal('Casi todo listo', `
+  location.hash = destino; // primero se va a la agenda: la propuesta ya no existe
+  abrirModal('Casi todo listo', `
     <p>Se guardaron ${r.asignadas || 0} asignaciones y ${r.canciones || 0} canciones. Se avisó a ${r.avisados || 0} personas.</p>
     <p class="ayuda">Esto no se guardó porque cambió desde que armaste la propuesta:</p>
     <ul>${lineas}</ul>
     <button type="button" class="btn prim blk" data-ir>Ir a la agenda</button>`);
-  $('[data-ir]', body).onclick = () => { cerrarModal(); location.hash = destino; };
+  $('[data-ir]', dlg).onclick = () => cerrarModal();
 }
 
 // ---------- vista: planificación del mes ----------

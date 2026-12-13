@@ -389,12 +389,21 @@ test('payloadPropuesta: solo puestos propuestos con persona; días guardados sin
   assert.deepEqual(PROP.payloadPropuesta(p), {
     mes: '2026-12',
     dias: [
-      { setlist_id: 'd1', asignaciones: [{ perfil_id: 'v1', rol: 'voz', dirige: true }],
+      { setlist_id: 'd1', cupos: { voz: 2 }, asignaciones: [{ perfil_id: 'v1', rol: 'voz', dirige: true }],
         items: [
           { cancion_id: 'c1', cantante_id: 'v1', tono: 'G', backup: false, orden: 0 },
           { cancion_id: 'c2', cantante_id: null, tono: null, backup: true, orden: 1 },
         ] },
-      { setlist_id: 'd2', asignaciones: [{ perfil_id: 'p1', rol: 'piano', dirige: false }], items: [] },
+      { setlist_id: 'd2', cupos: { piano: 1 }, asignaciones: [{ perfil_id: 'p1', rol: 'piano', dirige: false }], items: [] },
     ],
   });
+});
+
+test('payloadPropuesta: cupos cuenta fijos y propuestos (1 fijo + 2 nuevos = 3)', () => {
+  const p = { mes: '2026-12', dias: [{ id: 'd1' }], repertorio: {}, equipo: { d1: [
+    { rol: 'voz', perfil_id: 'v1', fijo: true }, { rol: 'voz', perfil_id: 'v2', fijo: false },
+    { rol: 'voz', perfil_id: 'v3', fijo: false }, { rol: 'bajo', perfil_id: null, fijo: false }] } };
+  const d = PROP.payloadPropuesta(p).dias[0];
+  assert.deepEqual(d.cupos, { voz: 3 });
+  assert.deepEqual(d.asignaciones.map((a) => a.perfil_id), ['v2', 'v3']);
 });

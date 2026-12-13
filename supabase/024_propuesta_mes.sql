@@ -38,7 +38,7 @@ begin
 end $$;
 
 -- 3. Guardar la propuesta del mes de una sola vez
--- p = { mes: 'YYYY-MM', dias: [ { setlist_id, asignaciones: [ { perfil_id, rol, dirige } ],
+-- p = { mes: 'YYYY-MM', dias: [ { setlist_id, cupos: { <rol>: total de puestos del rol }, asignaciones: [ { perfil_id, rol, dirige } ],
 --                                  items: [ { cancion_id, cantante_id, tono, backup, orden } ] } ] }
 create or replace function public.confirmar_propuesta(p jsonb) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
@@ -139,8 +139,13 @@ begin
       end if;
 
       -- El puesto ya está cubierto: ese rol ya tiene tantas filas vigentes como pide la propuesta
-      select count(*) into v_pedidas
-        from jsonb_array_elements(d->'asignaciones') y where y->>'rol' = v_rol;
+      -- cupos (fijos + propuestos) viene del cliente; sin cupos se cuenta lo pedido en asignaciones
+      if (d->'cupos'->>v_rol) is not null then
+        v_pedidas := (d->'cupos'->>v_rol)::int;
+      else
+        select count(*) into v_pedidas
+          from jsonb_array_elements(d->'asignaciones') y where y->>'rol' = v_rol;
+      end if;
       select count(*) into v_hay
         from public.asignaciones x
         where x.setlist_id = s.id and x.rol = v_rol and x.estado <> 'rechazado';
