@@ -2748,8 +2748,9 @@ function tonoPropuesto(cancionId, cantanteId, tonos, canciones) {
   return { tono: c?.tono_original ?? null, sinTono: true };
 }
 
-/** Propone las canciones de cada día sin repertorio. Devuelve { [setlistId]: Pieza[] } en el orden final. */
-function proponerRepertorio({ dias, equipo, tipos, canciones, historial, histItems, tonos }) {
+/** Propone las canciones de cada día sin repertorio. Devuelve { [setlistId]: Pieza[] } en el orden final.
+ *  `histDias` (opcional, los Dia[] pasados): si viene, los días sin canciones cuentan 0 en la mediana. */
+function proponerRepertorio({ dias, equipo, tipos, canciones, historial, histItems, tonos, histDias }) {
   const cmpTxt = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const aDia = (iso) => { const [y, m, d] = diaLocal(iso).split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
   const tipoPor = new Map((tipos || []).map((t) => [t.id, t]));
@@ -2767,6 +2768,12 @@ function proponerRepertorio({ dias, equipo, tipos, canciones, historial, histIte
     if (it.ritmo === 'rapida' || it.ritmo === 'lenta') r[it.ritmo]++;
     if (it.cantante_id) cantoAntes.add(`${it.cantante_id}|${it.cancion_id}`);
   });
+  if (histDias) { // cada día pasado del tipo cuenta, con 0 si no tuvo canciones
+    const cant = {};
+    (histItems || []).forEach((it) => { cant[it.setlist_id] = (cant[it.setlist_id] || 0) + 1; });
+    Object.keys(porSetlist).forEach((t) => { porSetlist[t] = {}; });
+    histDias.forEach((d) => { (porSetlist[d.tipo_evento_id] ||= {})[d.id] = cant[d.id] || 0; });
+  }
   const mediana = (tipo) => {
     const v = Object.values(porSetlist[tipo] || {}).sort((a, b) => a - b);
     if (!v.length) return 0;

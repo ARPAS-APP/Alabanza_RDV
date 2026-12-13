@@ -331,3 +331,15 @@ test('reasignar pasa las canciones de la voz que sale', () => {
   ]);
   assert.equal(piezas[0].cantante_id, 'v1'); // no muta la entrada
 });
+
+test('tipo con días sin canciones: mediana 0 no propone', () => {
+  const histDias = ['2026-11-05', '2026-11-12', '2026-11-19', '2026-11-26'].map((d, i) => ({ ...dia(mie(d), 'mie'), id: `hm${i}` }));
+  const histItems = histItemsR().filter((it) => it.tipo_evento_id !== 'mie');
+  for (let i = 0; i < 3; i++) histItems.push({ setlist_id: 'hm3', fecha: mie('2026-11-26'), tipo_evento_id: 'mie', cancion_id: `x${i}`, cantante_id: 'v1', ritmo: 'rapida' });
+  const dias = [dia(mie('2026-12-09'), 'mie')];
+  const canciones = catalogo();
+  const base = { dias, equipo: equipoDe(dias, ['v1', 'v2']), tipos: tiposR, canciones, historial: historialDe(canciones), histItems, tonos: [] };
+  assert.ok(!(dias[0].id in PROP.proponerRepertorio({ ...base, histDias })));
+  // sin histDias se mantiene lo de antes: solo cuentan los días con canciones
+  assert.equal(PROP.proponerRepertorio(base)[dias[0].id].length, 3);
+});
