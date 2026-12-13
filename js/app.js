@@ -2595,25 +2595,24 @@ function diaLocal(iso) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-/** Moda de la cantidad de gente por rol, para cada tipo de evento. */
+/** Moda de la cantidad de gente por rol, para cada tipo de evento.
+ *  Cuentan todos los días del tipo (un rol ausente cuenta 0); si la moda es 0, el rol no entra. */
 function plantillaEquipo(hist) {
-  const conteos = {}; // tipo -> rol -> cantidad -> veces
+  const porTipo = {}; // tipo -> [{ rol: cantidad }] (uno por día)
   (hist || []).forEach((d) => {
     const porRol = {};
     (d.asignaciones || []).forEach((a) => { porRol[a.rol] = (porRol[a.rol] || 0) + 1; });
-    const c = (conteos[d.tipo_evento_id] ||= {});
-    Object.entries(porRol).forEach(([rol, cant]) => {
-      const m = (c[rol] ||= {});
-      m[cant] = (m[cant] || 0) + 1;
-    });
+    (porTipo[d.tipo_evento_id] ||= []).push(porRol);
   });
   const res = {};
-  Object.entries(conteos).forEach(([tipo, roles]) => {
+  Object.entries(porTipo).forEach(([tipo, dias]) => {
     res[tipo] = {};
-    Object.entries(roles).forEach(([rol, m]) => {
+    new Set(dias.flatMap((r) => Object.keys(r))).forEach((rol) => {
+      const m = {}; // cantidad -> veces
+      dias.forEach((r) => { const c = r[rol] || 0; m[c] = (m[c] || 0) + 1; });
       // moda; en empate, la cantidad mayor
       const [cant] = Object.entries(m).sort((a, b) => b[1] - a[1] || Number(b[0]) - Number(a[0]))[0];
-      res[tipo][rol] = Number(cant);
+      if (Number(cant) > 0) res[tipo][rol] = Number(cant);
     });
   });
   return res;
@@ -2718,7 +2717,166 @@ function proponerEquipo({ dias, hist, perfiles, indisp }) {
   return res;
 }
 
-const PROP = { diaLocal, plantillaEquipo, proponerEquipo };
+
+/**
+ * @typedef {{ id: string, titulo: string, tono_original: string|null, ritmo: 'rapida'|'lenta'|null }} Cancion
+ * @typedef {{ cancion_id: string, ultima_vez: string|null, veces_90d: number }} Hist
+ * @typedef {{ cancion_id: string, cantante_id: string, tono: string }} Tono
+ * @typedef {{ id: string, dia_semana: number, max_canciones?: number|null, backups?: number }} Tipo
+ * @typedef {{ setlist_id: string, fecha: string, tipo_evento_id: string, cancion_id: string,
+ *   cantante_id: string|null, ritmo: string|null }} HistItem
+ * @typedef {{ cancion_id: string, cantante_id: string|null, tono: string|null, sinTono: boolean,
+ *   backup: boolean, ritmo: string|null, nueva: boolean }} Pieza
+ */
+
+/** Máximo de canciones y backups de un tipo. Sin 024 (`max_canciones` undefined) usa el día de la semana. */
+function topesDe(tipo) {
+  const t = tipo || {};
+  if (t.max_canciones === undefined) {
+    if (t.dia_semana === 0) return { max: 10, backups: 2 };
+    if (t.dia_semana === 3) return { max: 3, backups: 0 };
+    return { max: null, backups: 0 };
+  }
+  return { max: t.max_canciones ?? null, backups: t.backups || 0 };
+}
+
+/** Tono de una canción para una voz: el guardado o el original (marcado "sin tono guardado"). */
+function tonoPropuesto(cancionId, cantanteId, tonos, canciones) {
+  const t = cantanteId && (tonos || []).find((x) => x.cancion_id === cancionId && x.cantante_id === cantanteId);
+  if (t) return { tono: t.tono, sinTono: false };
+  const c = (canciones || []).find((x) => x.id === cancionId);
+  return { tono: c?.tono_original ?? null, sinTono: true };
+}
+
+/** Propone las canciones de cada día sin repertorio. Devuelve { [setlistId]: Pieza[] } en el orden final. */
+function proponerRepertorio({ dias, equipo, tipos, canciones, historial, histItems, tonos }) {
+  const cmpTxt = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const aDia = (iso) => { const [y, m, d] = diaLocal(iso).split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+  const tipoPor = new Map((tipos || []).map((t) => [t.id, t]));
+  const histPor = new Map((historial || []).map((h) => [h.cancion_id, h]));
+  const titulo = (c) => (c.titulo || '').toLocaleLowerCase('es');
+
+  // Historia por tipo: canciones por día (para la mediana) y mezcla de ritmos.
+  const porSetlist = {}; // tipo -> setlist -> cantidad
+  const ritmos = {}; // tipo -> { rapida, lenta }
+  const cantoAntes = new Set(); // `${cantante}|${cancion}`
+  (histItems || []).forEach((it) => {
+    const s = (porSetlist[it.tipo_evento_id] ||= {});
+    s[it.setlist_id] = (s[it.setlist_id] || 0) + 1;
+    const r = (ritmos[it.tipo_evento_id] ||= { rapida: 0, lenta: 0 });
+    if (it.ritmo === 'rapida' || it.ritmo === 'lenta') r[it.ritmo]++;
+    if (it.cantante_id) cantoAntes.add(`${it.cantante_id}|${it.cancion_id}`);
+  });
+  const mediana = (tipo) => {
+    const v = Object.values(porSetlist[tipo] || {}).sort((a, b) => a - b);
+    if (!v.length) return 0;
+    const m = v.length >> 1;
+    return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2);
+  };
+
+  // Lo ya guardado en el mes cuenta para no repetir.
+  const usadas = new Set();
+  (dias || []).forEach((d) => (d.items || []).forEach((it) => usadas.add(it.cancion_id)));
+
+  const res = {};
+  [...(dias || [])].sort((a, b) => cmpTxt(a.fecha, b.fecha)).forEach((d) => {
+    if ((d.items || []).length) return; // ya tiene repertorio: no se toca
+    const tipo = d.tipo_evento_id;
+    const topes = topesDe(tipoPor.get(tipo));
+    let total = mediana(tipo);
+    if (topes.max != null) total = Math.min(total, topes.max);
+    if (total <= 0) return;
+    const nBackup = Math.min(topes.backups, total);
+    const nPrin = total - nBackup;
+    const r = ritmos[tipo] || { rapida: 0, lenta: 0 };
+    const conRitmo = r.rapida + r.lenta;
+    const nRap = conRitmo ? Math.round((r.rapida / conRitmo) * nPrin) : 0;
+    const nLen = conRitmo ? nPrin - nRap : 0;
+
+    // Elegibles del día, por prioridad.
+    const hoy = aDia(d.fecha);
+    const puntaje = new Map();
+    const elegibles = (canciones || []).filter((c) => {
+      if (usadas.has(c.id)) return false;
+      const h = histPor.get(c.id);
+      if (!h?.ultima_vez) { puntaje.set(c.id, 10000 - 10 * (h?.veces_90d || 0)); return true; }
+      const desde = hoy - aDia(h.ultima_vez);
+      puntaje.set(c.id, desde - 10 * (h.veces_90d || 0));
+      return desde >= 28;
+    }).sort((a, b) => puntaje.get(b.id) - puntaje.get(a.id) || cmpTxt(titulo(a), titulo(b)));
+
+    const tomadas = new Set();
+    let hayNueva = false;
+    const esNueva = (c) => !histPor.get(c.id)?.ultima_vez;
+    const tomar = (ritmo) => {
+      const ok = (c) => !tomadas.has(c.id) && !(hayNueva && esNueva(c));
+      const c = ritmo
+        ? elegibles.find((x) => ok(x) && x.ritmo === ritmo) || elegibles.find((x) => ok(x) && !x.ritmo)
+        : elegibles.find(ok);
+      if (!c) return null;
+      tomadas.add(c.id);
+      if (esNueva(c)) hayNueva = true;
+      return c;
+    };
+    const llenar = (n, ritmo) => { const out = []; for (let i = 0; i < n; i++) { const c = tomar(ritmo); if (c) out.push(c); } return out; };
+
+    const orden = { rapida: 0, lenta: 1 };
+    const libres = llenar(nPrin - nRap - nLen, null)
+      .sort((a, b) => (orden[a.ritmo] ?? 2) - (orden[b.ritmo] ?? 2));
+    const principal = [...llenar(nRap, 'rapida'), ...llenar(nLen, 'lenta'), ...libres];
+    const backups = [];
+    for (let i = 0; i < nBackup; i++) { const c = tomar(i % 2 ? 'lenta' : 'rapida'); if (c) backups.push(c); }
+    if (!principal.length && !backups.length) return;
+    principal.concat(backups).forEach((c) => usadas.add(c.id));
+
+    // Reparto parejo entre las voces del día; quien dirige abre.
+    const puestos = (equipo || {})[d.id] || [];
+    const voces = [...new Set(puestos.filter((p) => p.rol === 'voz' && p.perfil_id).map((p) => p.perfil_id))];
+    const dirige = puestos.find((p) => p.rol === 'voz' && p.perfil_id && p.dirige)?.perfil_id || null;
+    const cuenta = Object.fromEntries(voces.map((v) => [v, 0]));
+    const afin = (v, c) => cantoAntes.has(`${v}|${c.id}`) || (tonos || []).some((t) => t.cantante_id === v && t.cancion_id === c.id);
+    const menos = (vs) => vs.reduce((a, b) => (cuenta[b] < cuenta[a] ? b : a));
+    const repartir = (lista, base) => {
+      const tope = voces.length ? Math.ceil((base + lista.length) / voces.length) : 0;
+      const quien = new Array(lista.length).fill(null);
+      const dar = (i, v) => { quien[i] = v; cuenta[v]++; };
+      if (!voces.length) return quien;
+      if (dirige && base === 0 && lista.length) dar(0, dirige);
+      lista.forEach((c, i) => { // primero, quien ya tiene la canción
+        if (quien[i]) return;
+        const vs = voces.filter((v) => cuenta[v] < tope && afin(v, c));
+        if (vs.length) dar(i, menos(vs));
+      });
+      lista.forEach((c, i) => {
+        if (quien[i]) return;
+        const vs = voces.filter((v) => cuenta[v] < tope);
+        dar(i, menos(vs.length ? vs : voces));
+      });
+      return quien;
+    };
+    const qPrin = repartir(principal, 0);
+    const qBack = repartir(backups, principal.length);
+
+    const pieza = (c, cantante_id, backup) => ({
+      cancion_id: c.id, cantante_id, ...tonoPropuesto(c.id, cantante_id, tonos, canciones),
+      backup, ritmo: c.ritmo || null, nueva: esNueva(c),
+    });
+    res[d.id] = [
+      ...principal.map((c, i) => pieza(c, qPrin[i], false)),
+      ...backups.map((c, i) => pieza(c, qBack[i], true)),
+    ];
+  });
+  return res;
+}
+
+/** Las canciones de la voz que sale pasan a la que entra, con su tono (o el original marcado). */
+function reasignarCanciones(piezas, deId, aId, tonos, canciones) {
+  return (piezas || []).map((p) => (p.cantante_id === deId
+    ? { ...p, cantante_id: aId || null, ...tonoPropuesto(p.cancion_id, aId, tonos, canciones) }
+    : p));
+}
+
+const PROP = { diaLocal, plantillaEquipo, proponerEquipo, topesDe, proponerRepertorio, reasignarCanciones };
 // <<< PROPUESTA
 
 // ---------- modal: generar mes ----------

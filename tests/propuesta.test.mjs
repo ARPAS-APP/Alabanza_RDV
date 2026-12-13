@@ -135,3 +135,199 @@ test('dia de 20:00 cuenta como su fecha local', () => {
   assert.ok(!res[dias[0].id].some((p) => p.perfil_id === 'v1'));
   assert.equal(res[dias[0].id].filter((p) => p.perfil_id).length, 2);
 });
+
+test('plantilla: un rol ocasional no entra', () => {
+  const h = ['2026-11-01', '2026-11-08', '2026-11-15', '2026-11-22'].map((d, i) => dia(dom(d), 'dom', [
+    asig('v1', 'voz', true), asig('v2', 'voz'), asig('p1', 'piano'),
+    ...(i === 0 ? [asig('b1', 'bateria')] : []),
+  ]));
+  assert.deepEqual(PROP.plantillaEquipo(h), { dom: { voz: 2, piano: 1 } });
+});
+
+// --- repertorio ---
+const tiposR = [
+  { id: 'dom', dia_semana: 0, max_canciones: 10, backups: 2 },
+  { id: 'mie', dia_semana: 3, max_canciones: 3, backups: 0 },
+  { id: 'esp', dia_semana: 5, max_canciones: null, backups: 0 },
+];
+const tonosOrig = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+const pad = (i) => String(i).padStart(2, '0');
+function catalogo(nR = 40, nL = 30) {
+  const c = [];
+  for (let i = 1; i <= nR; i++) c.push({ id: `r${pad(i)}`, titulo: `r${pad(i)}`, tono_original: tonosOrig[i % 7], ritmo: 'rapida' });
+  for (let i = 1; i <= nL; i++) c.push({ id: `l${pad(i)}`, titulo: `l${pad(i)}`, tono_original: tonosOrig[i % 7], ritmo: 'lenta' });
+  return c;
+}
+const historialDe = (canciones, ultima_vez = '2026-09-01T15:30:00.000Z', veces_90d = 1) =>
+  canciones.map((c) => ({ cancion_id: c.id, ultima_vez, veces_90d }));
+// Domingos con 9, 10, 12, 10 canciones (~60 % rápidas); miércoles con 2, 3, 3.
+function histItemsR() {
+  const items = [];
+  let k = 0;
+  [['2026-11-01', 9], ['2026-11-08', 10], ['2026-11-15', 12], ['2026-11-22', 10]].forEach(([d, cant], j) => {
+    for (let i = 0; i < cant; i++) {
+      items.push({ setlist_id: `hd${j}`, fecha: dom(d), tipo_evento_id: 'dom', cancion_id: `h${k}`, cantante_id: 'v3', ritmo: k % 5 < 3 ? 'rapida' : 'lenta' });
+      k++;
+    }
+  });
+  [['2026-11-05', 2], ['2026-11-12', 3], ['2026-11-19', 3]].forEach(([d, cant], j) => {
+    for (let i = 0; i < cant; i++) items.push({ setlist_id: `hm${j}`, fecha: mie(d), tipo_evento_id: 'mie', cancion_id: `hm${j}_${i}`, cantante_id: 'v3', ritmo: 'rapida' });
+  });
+  return items;
+}
+const voz = (perfil_id, dirige = false) => ({ perfil_id, rol: 'voz', dirige, nuevo: false, fijo: false });
+const equipoDe = (dias, voces, dirige = voces[0]) => Object.fromEntries(dias.map((d) => [d.id, [
+  ...voces.map((v) => voz(v, v === dirige)),
+  { perfil_id: 'p1', rol: 'piano', dirige: false, nuevo: false, fijo: false },
+]]));
+function repertorio(o = {}) {
+  const dias = o.dias || diasDic();
+  const canciones = o.canciones || catalogo();
+  return PROP.proponerRepertorio({
+    dias,
+    equipo: o.equipo || equipoDe(dias, ['v1', 'v2']),
+    tipos: o.tipos || tiposR,
+    canciones,
+    historial: o.historial || historialDe(canciones),
+    histItems: o.histItems || histItemsR(),
+    tonos: o.tonos || [],
+  });
+}
+const todas = (res) => Object.values(res).flat().map((p) => p.cancion_id);
+
+test('cantidad = mediana de la historia, con tope', () => {
+  const dias = [dia(dom('2026-12-06'), 'dom'), dia(mie('2026-12-09'), 'mie')];
+  const res = repertorio({ dias });
+  assert.equal(res[dias[0].id].length, 10);
+  assert.equal(res[dias[1].id].length, 3);
+  const tipos = tiposR.map((t) => (t.id === 'dom' ? { ...t, max_canciones: 8 } : t));
+  assert.equal(repertorio({ dias, tipos })[dias[0].id].length, 8);
+});
+
+test('sin 024 usa topes por día de la semana', () => {
+  assert.deepEqual(PROP.topesDe({ dia_semana: 0 }), { max: 10, backups: 2 });
+  assert.deepEqual(PROP.topesDe({ dia_semana: 3 }), { max: 3, backups: 0 });
+  assert.deepEqual(PROP.topesDe({ dia_semana: 0, max_canciones: 7, backups: 1 }), { max: 7, backups: 1 });
+});
+
+test('backup: las 2 últimas, 1 rápida y 1 lenta', () => {
+  const dias = [dia(dom('2026-12-06'), 'dom')];
+  const piezas = repertorio({ dias })[dias[0].id];
+  assert.equal(piezas.length, 10);
+  assert.deepEqual(piezas.slice(-2).map((p) => [p.backup, p.ritmo]), [[true, 'rapida'], [true, 'lenta']]);
+  assert.ok(piezas.slice(0, 8).every((p) => p.backup === false));
+});
+
+test('mezcla rápidas/lentas como la historia', () => {
+  const dias = [dia(dom('2026-12-06'), 'dom')];
+  const piezas = repertorio({ dias })[dias[0].id];
+  assert.deepEqual(piezas.slice(0, 8).map((p) => p.ritmo), ['rapida', 'rapida', 'rapida', 'rapida', 'rapida', 'lenta', 'lenta', 'lenta']);
+});
+
+test('no repite en el mes ni usa lo de las últimas 4 semanas', () => {
+  const canciones = catalogo();
+  // las demás con muchas veces en 90 días: sin la regla de 4 semanas, las recientes ganarían
+  const historial = historialDe(canciones, '2026-09-01T15:30:00.000Z', 9).map((h) =>
+    (['r01', 'r02', 'r03', 'r04', 'r05'].includes(h.cancion_id) ? { ...h, ultima_vez: '2026-11-22T15:30:00.000Z', veces_90d: 0 } : h));
+  const dias = diasDic();
+  const res = repertorio({ dias, canciones, historial });
+  const ids = todas(res);
+  assert.equal(new Set(ids).size, ids.length);
+  const ult = Object.fromEntries(historial.map((h) => [h.cancion_id, h.ultima_vez]));
+  dias.forEach((d) => res[d.id].forEach((p) => {
+    const dif = (Date.parse(PROP.diaLocal(d.fecha)) - Date.parse(PROP.diaLocal(ult[p.cancion_id]))) / 864e5;
+    assert.ok(dif >= 28, `${p.cancion_id} el ${d.fecha} (${dif} días)`);
+  }));
+  // a los 28 días justos ya vuelve a ser elegible
+  assert.ok(res[dias[2].id].some((p) => p.cancion_id === 'r01'));
+});
+
+test('máximo una nunca cantada por día', () => {
+  const base = catalogo();
+  const nuevas = [1, 2, 3, 4, 5].map((i) => ({ id: `n${i}`, titulo: `n${i}`, tono_original: 'C', ritmo: i % 2 ? 'rapida' : 'lenta' }));
+  const res = repertorio({ canciones: [...base, ...nuevas], historial: historialDe(base) });
+  Object.values(res).forEach((ps) => assert.ok(ps.filter((p) => p.nueva).length <= 1));
+  assert.ok(Object.values(res).some((ps) => ps.some((p) => p.nueva && p.cancion_id.startsWith('n'))));
+  Object.values(res).flat().filter((p) => !p.cancion_id.startsWith('n')).forEach((p) => assert.equal(p.nueva, false));
+});
+
+test('reparte entre las voces, prefiere su tono guardado', () => {
+  const dias = [dia(dom('2026-12-06'), 'dom')];
+  const histItems = [...histItemsR(), { setlist_id: 'hx', fecha: dom('2026-10-04'), tipo_evento_id: 'dom', cancion_id: 'l02', cantante_id: 'v2', ritmo: 'lenta' }];
+  const tonos = [{ cancion_id: 'l01', cantante_id: 'v2', tono: 'Bb' }];
+  const piezas = repertorio({ dias, tonos, histItems })[dias[0].id];
+  const de = (ps, v) => ps.filter((p) => p.cantante_id === v).length;
+  const prin = piezas.filter((p) => !p.backup);
+  assert.deepEqual([de(prin, 'v1'), de(prin, 'v2')], [4, 4]);
+  assert.deepEqual([de(piezas, 'v1'), de(piezas, 'v2')], [5, 5]);
+  const x = piezas.find((p) => p.cancion_id === 'l01');
+  assert.deepEqual([x.cantante_id, x.tono, x.sinTono], ['v2', 'Bb', false]);
+  assert.equal(piezas.find((p) => p.cancion_id === 'l02').cantante_id, 'v2');
+});
+
+test('sin tono guardado usa el original y marca', () => {
+  const canciones = catalogo();
+  const orig = Object.fromEntries(canciones.map((c) => [c.id, c.tono_original]));
+  const res = repertorio({ canciones });
+  Object.values(res).flat().forEach((p) => {
+    assert.equal(p.tono, orig[p.cancion_id]);
+    assert.equal(p.sinTono, true);
+  });
+});
+
+test('quien dirige abre', () => {
+  const dias = diasDic();
+  const res = repertorio({ dias, equipo: equipoDe(dias, ['v1', 'v2', 'v3'], 'v3') });
+  dias.forEach((d) => assert.equal(res[d.id][0].cantante_id, 'v3'));
+});
+
+test('día que ya tiene repertorio no se toca pero cuenta', () => {
+  const dias = diasDic();
+  dias[1].items = [{ cancion_id: 'r01', cantante_id: 'v1', backup: false }, { cancion_id: 'l01', cantante_id: 'v2', backup: false }];
+  const res = repertorio({ dias });
+  assert.ok(!(dias[1].id in res));
+  const ids = todas(res);
+  assert.ok(!ids.includes('r01') && !ids.includes('l01'));
+  assert.equal(Object.keys(res).length, 3);
+});
+
+test('catálogo corto: menos canciones, sin repetir', () => {
+  const canciones = catalogo(2, 2);
+  const dias = diasDic().slice(0, 2);
+  const res = repertorio({ dias, canciones });
+  const ids = todas(res);
+  assert.equal(ids.length, 4);
+  assert.equal(new Set(ids).size, 4);
+});
+
+test('una voz canta todo; sin voces queda sin cantante', () => {
+  const dias = diasDic();
+  const res1 = repertorio({ dias, equipo: equipoDe(dias, ['v4']) });
+  Object.values(res1).flat().forEach((p) => assert.equal(p.cantante_id, 'v4'));
+  const res0 = repertorio({ dias, equipo: equipoDe(dias, []) });
+  assert.ok(Object.values(res0).flat().length > 0);
+  Object.values(res0).flat().forEach((p) => assert.equal(p.cantante_id, null));
+  const resSin = repertorio({ dias, equipo: {} });
+  Object.values(resSin).flat().forEach((p) => assert.equal(p.cantante_id, null));
+});
+
+test('tipo sin historia no lleva canciones', () => {
+  const dias = [dia(dom('2026-12-06'), 'esp'), dia(dom('2026-12-13'), 'dom')];
+  const res = repertorio({ dias });
+  assert.ok(!(dias[0].id in res));
+  assert.equal(res[dias[1].id].length, 10);
+});
+
+test('reasignar pasa las canciones de la voz que sale', () => {
+  const canciones = catalogo(3, 0);
+  const pz = (cancion_id, cantante_id, tono, sinTono) => ({ cancion_id, cantante_id, tono, sinTono, backup: false, ritmo: 'rapida', nueva: false });
+  const piezas = [pz('r01', 'v1', 'A', false), pz('r02', 'v2', 'F', false), pz('r03', 'v1', 'G', false)];
+  const tonos = [{ cancion_id: 'r01', cantante_id: 'v3', tono: 'Eb' }];
+  const out = PROP.reasignarCanciones(piezas, 'v1', 'v3', tonos, canciones);
+  assert.deepEqual(out.map((p) => [p.cancion_id, p.cantante_id, p.tono, p.sinTono]), [
+    ['r01', 'v3', 'Eb', false],
+    ['r02', 'v2', 'F', false],
+    ['r03', 'v3', canciones[2].tono_original, true],
+  ]);
+  assert.equal(piezas[0].cantante_id, 'v1'); // no muta la entrada
+});
