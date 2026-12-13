@@ -2247,39 +2247,69 @@ function activarArrastre(lista, alSoltar) {
     e.preventDefault();
     const fila = h.closest('.set-item');
     const inicial = [...lista.querySelectorAll('.set-item')].map(f => f.dataset.id);
-    let y0 = e.clientY + scrollY;
+    // Se mide con offsetTop (lugar real de cada fila, sin animaciones ni transformaciones)
+    const yIni = e.clientY + scrollY, topIni = fila.offsetTop;
+    let yPuntero = e.clientY, cuadro = 0, activo = true;
     h.setPointerCapture(e.pointerId);
     fila.classList.add('arrastrando'); lista.classList.add('ordenando');
     navigator.vibrate?.(15);
-    const centro = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
-    const mover = ev => {
-      // desplazar la pantalla si se acerca a los bordes
-      if (ev.clientY < 90) scrollBy(0, -12); else if (ev.clientY > innerHeight - 120) scrollBy(0, 12);
-      fila.style.transform = `translateY(${ev.clientY + scrollY - y0}px)`;
-      const c = centro(fila);
-      const sig = fila.nextElementSibling, ant = fila.previousElementSibling;
-      let antes = null;
-      if (sig?.classList.contains('set-item') && c > centro(sig)) { antes = fila.offsetTop; sig.after(fila); }
-      else if (ant?.classList.contains('set-item') && c < centro(ant)) { antes = fila.offsetTop; ant.before(fila); }
-      if (antes !== null) {
-        y0 += fila.offsetTop - antes;
-        fila.style.transform = `translateY(${ev.clientY + scrollY - y0}px)`;
-        lista.querySelectorAll('.set-item .num').forEach((n, k) => (n.textContent = k + 1));
-      }
+    const centro = el => el.offsetTop + el.offsetHeight / 2;
+    // Anima una fila desde donde estaba hasta su nuevo lugar (en vez de saltar)
+    const deslizar = (el, desdeTop) => {
+      const dy = desdeTop - el.offsetTop;
+      if (dy && el.animate) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 160, easing: 'cubic-bezier(.2,.7,.3,1)' });
     };
+    const renumerar = () => lista.querySelectorAll('.set-item .num').forEach((n, k) => (n.textContent = k + 1));
+    // Un solo cálculo por cuadro de pantalla, aunque el dedo mande muchos eventos
+    const paso = () => {
+      cuadro = 0;
+      if (!activo) return;
+      // desplazar la pantalla mientras el dedo esté cerca de los bordes
+      const borde = yPuntero < 90 ? -1 : yPuntero > innerHeight - 120 ? 1 : 0;
+      if (borde) scrollBy(0, borde * 10);
+      const topVisual = topIni + (yPuntero + scrollY - yIni);   // dónde debe verse la fila
+      const c = topVisual + fila.offsetHeight / 2;
+      const sig = fila.nextElementSibling, ant = fila.previousElementSibling;
+      let otra = null;
+      if (sig?.classList.contains('set-item') && c > centro(sig)) otra = sig;
+      else if (ant?.classList.contains('set-item') && c < centro(ant)) otra = ant;
+      if (otra) {
+        const antesOtra = otra.offsetTop;
+        // Se mueve la OTRA fila: si se moviera la que se arrastra, el navegador pierde el dedo (pointer capture)
+        if (otra === sig) fila.before(sig); else fila.after(ant);
+        deslizar(otra, antesOtra);
+        renumerar();
+      }
+      fila.style.transform = `translateY(${topVisual - fila.offsetTop}px)`;
+      if (borde) cuadro = requestAnimationFrame(paso);   // seguir desplazando aunque el dedo esté quieto
+    };
+    const mover = ev => { yPuntero = ev.clientY; if (!cuadro) cuadro = requestAnimationFrame(paso); };
     const soltar = () => {
+      activo = false;
+      if (cuadro) cancelAnimationFrame(cuadro);
       h.removeEventListener('pointermove', mover);
       h.removeEventListener('pointerup', soltar);
       h.removeEventListener('pointercancel', soltar);
+      // la fila vuelve suave a su lugar
+      const desplazada = parseFloat(fila.style.transform.slice(11)) || 0;
       fila.style.transform = '';
       fila.classList.remove('arrastrando'); lista.classList.remove('ordenando');
+      deslizar(fila, fila.offsetTop + desplazada);
       const ids = [...lista.querySelectorAll('.set-item')].map(f => f.dataset.id);
-      if (ids.join() !== inicial.join()) alSoltar(ids);
+      if (ids.join() !== inicial.join()) alSoltar(ids, inicial);
     };
     h.addEventListener('pointermove', mover);
     h.addEventListener('pointerup', soltar);
     h.addEventListener('pointercancel', soltar);
   });
+}
+
+/** Guarda el nuevo `orden` de varias canciones de un día en una sola operación (un solo registro en el historial). */
+async function guardarOrdenItems(setId, filas) {
+  if (!filas.length) return { error: null };
+  return sb.from('setlist_items').upsert(
+    filas.map(x => ({ id: x.id, setlist_id: setId, cancion_id: x.cancion_id, orden: x.orden })),
+    { onConflict: 'id' });
 }
 
 /** Reordena el repertorio de un día: primero rápidas, luego lentas, luego sin definir (respeta el orden dentro de cada grupo). */
@@ -2290,7 +2320,8 @@ async function ordenarPorRitmo(setId) {
   const nuevo = [...data].sort((a, b) => ORDEN_RITMO[ritmoDe(a)] - ORDEN_RITMO[ritmoDe(b)] || a.orden - b.orden);
   const cambios = nuevo.map((it, k) => ({ it, k })).filter(({ it, k }) => it.orden !== k);
   if (!cambios.length) return false;
-  await Promise.all(cambios.map(({ it, k }) => sb.from('setlist_items').update({ orden: k }).eq('id', it.id)));
+  const { error: e2 } = await guardarOrdenItems(setId, cambios.map(({ it, k }) => ({ ...it, orden: k })));
+  if (e2) throw e2;
   return true;
 }
 const pad = n => String(n).padStart(2, '0');
@@ -3162,17 +3193,43 @@ async function vistaDia(ctx) {
   if (!st.faltaV2 && !st.faltaV4) iniciarChat(s, ctx);
 
   if (esAdmin() && items.length > 1) {
-    activarArrastre($('#listaRep'), async ids => {
-      const cambios = ids.map((id, k) => ({ id, k })).filter(({ id, k }) => items.find(x => x.id === id).orden !== k);
-      const res = await Promise.all(cambios.map(({ id, k }) => sb.from('setlist_items').update({ orden: k }).eq('id', id)));
-      const er = res.find(r => r.error);
-      if (er) fallo(er.error, 'Orden'); else toast('Orden guardado');
-      // Si hay un en vivo activo, que siga en la misma canción aunque cambie su posición
-      if (!er && vivo) {
-        const nuevo = ids.indexOf(items[vivo.indice]?.id);
-        if (nuevo >= 0 && nuevo !== vivo.indice) await sb.from('en_vivo').update({ indice: nuevo }).eq('setlist_id', s.id);
+    const lista = $('#listaRep');
+    // Deja `items`, los índices de cada fila y la marca de en vivo como en pantalla, sin volver a cargar
+    const aplicarOrden = ids => {
+      const porId = new Map(items.map(x => [x.id, x]));
+      const nuevos = ids.map(id => porId.get(id));
+      items.splice(0, items.length, ...nuevos);
+      lista.querySelectorAll('.set-item').forEach((f, k) => {
+        f.dataset.i = k;
+        f.querySelectorAll('[data-i]').forEach(b => (b.dataset.i = k));
+        f.querySelector('.num').textContent = k + 1;
+        if (vivo) f.classList.toggle('en-vivo', f.dataset.id === vivo.id_item);
+      });
+    };
+    if (vivo) vivo.id_item = items[vivo.indice]?.id;
+    activarArrastre(lista, async (ids, idsAntes) => {
+      const ordenAntes = new Map(items.map(x => [x.id, x.orden]));
+      aplicarOrden(ids);
+      const cambios = items.map((x, k) => ({ x, k })).filter(({ x, k }) => x.orden !== k);
+      items.forEach((x, k) => (x.orden = k));
+      const { error } = await guardarOrdenItems(s.id, cambios.map(({ x, k }) => ({ ...x, orden: k })));
+      if (error) {
+        // volver a como estaba
+        items.forEach(x => (x.orden = ordenAntes.get(x.id)));
+        idsAntes.forEach(id => lista.append(lista.querySelector(`.set-item[data-id="${id}"]`)));
+        aplicarOrden(idsAntes);
+        return fallo(error, 'Orden');
       }
-      if (ctx.vigente()) rutear();
+      toast('Orden guardado');
+      idb.set(`${st.uid}:items:${s.id}`, items);
+      // Si hay un en vivo activo, que siga en la misma canción aunque cambie su posición
+      if (vivo) {
+        const nuevo = items.findIndex(x => x.id === vivo.id_item);
+        if (nuevo >= 0 && nuevo !== vivo.indice) {
+          vivo.indice = nuevo;
+          await sb.from('en_vivo').update({ indice: nuevo }).eq('setlist_id', s.id);
+        }
+      }
     });
   }
 
