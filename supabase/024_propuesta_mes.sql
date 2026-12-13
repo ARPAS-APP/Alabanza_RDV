@@ -58,6 +58,7 @@ declare
   v_pidx     text;
   v_pedidas  int;
   v_hay      int;
+  v_ok       boolean;
 begin
   if not public.es_admin() then
     raise exception 'Solo administradores';
@@ -74,39 +75,66 @@ begin
       continue;
     end if;
 
-    -- Repertorio: solo si el día todavía no tiene canciones
+    -- Repertorio: solo si el día todavía no tiene canciones y todas las canciones existen
     if exists (select 1 from public.setlist_items where setlist_id = s.id) then
       if jsonb_array_length(coalesce(d->'items', '[]'::jsonb)) > 0 then
         v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'repertorio', 'detalle', 'El día ya tenía canciones');
       end if;
     else
+      v_ok := true;
       for it in select * from jsonb_array_elements(coalesce(d->'items', '[]'::jsonb)) loop
-        insert into public.setlist_items (setlist_id, cancion_id, cantante_id, tono, backup, orden)
-        values (s.id,
-                (it->>'cancion_id')::uuid,
-                nullif(it->>'cantante_id', '')::uuid,
-                nullif(it->>'tono', ''),
-                coalesce((it->>'backup')::boolean, false),
-                coalesce((it->>'orden')::int, 0));
-        v_cancs := v_cancs + 1;
+        if nullif(it->>'cancion_id', '') is null
+           or not exists (select 1 from public.canciones c where c.id = (it->>'cancion_id')::uuid) then
+          v_ok := false;
+        end if;
       end loop;
+      if not v_ok then
+        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'repertorio', 'detalle', 'Una canción ya no existe');
+      else
+        for it in select * from jsonb_array_elements(coalesce(d->'items', '[]'::jsonb)) loop
+          insert into public.setlist_items (setlist_id, cancion_id, cantante_id, tono, backup, orden)
+          values (s.id,
+                  (it->>'cancion_id')::uuid,
+                  (select pr.id from public.profiles pr where pr.id = nullif(it->>'cantante_id', '')::uuid),
+                  nullif(it->>'tono', ''),
+                  coalesce((it->>'backup')::boolean, false),
+                  coalesce((it->>'orden')::int, 0));
+          v_cancs := v_cancs + 1;
+        end loop;
+      end if;
     end if;
 
     -- Equipo
     v_dia_nuevo := '{}'::jsonb;  -- personas con al menos una asignación nueva este día
     for a in select * from jsonb_array_elements(coalesce(d->'asignaciones', '[]'::jsonb)) loop
       v_perfil := nullif(a->>'perfil_id', '')::uuid;
-      v_rol := a->>'rol';
+      v_rol := nullif(a->>'rol', '');
+
+      -- Fila incompleta
+      if v_perfil is null then
+        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'persona', 'perfil_id', null, 'detalle', 'Falta la persona');
+        continue;
+      end if;
+      if v_rol is null then
+        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'puesto', 'perfil_id', v_perfil, 'detalle', 'Falta el puesto');
+        continue;
+      end if;
+
+      -- La persona ya no existe o no está aprobada
+      if not exists (select 1 from public.profiles pr where pr.id = v_perfil and pr.estado = 'aprobado') then
+        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'persona', 'perfil_id', v_perfil, 'detalle', 'La persona ya no está activa');
+        continue;
+      end if;
 
       -- La persona ya está en el día (cualquier rol) o no está disponible
       if exists (select 1 from public.asignaciones x where x.setlist_id = s.id and x.perfil_id = v_perfil) then
-        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'persona', 'detalle', v_perfil::text || ' ya está en este día');
+        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'persona', 'perfil_id', v_perfil, 'detalle', 'Ya está en este día');
         continue;
       end if;
       if exists (select 1 from public.indisponibilidad i
                   where i.perfil_id = v_perfil
                     and (s.fecha at time zone 'America/Panama')::date between i.desde and i.hasta) then
-        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'persona', 'detalle', v_perfil::text || ' no está disponible');
+        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'persona', 'perfil_id', v_perfil, 'detalle', 'No está disponible ese día');
         continue;
       end if;
 
@@ -117,7 +145,7 @@ begin
         from public.asignaciones x
         where x.setlist_id = s.id and x.rol = v_rol and x.estado <> 'rechazado';
       if v_hay >= v_pedidas then
-        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'puesto', 'detalle', 'El puesto de ' || v_rol || ' ya está cubierto');
+        v_omit := v_omit || jsonb_build_object('setlist_id', s.id, 'que', 'puesto', 'perfil_id', v_perfil, 'detalle', 'El puesto de ' || v_rol || ' ya está cubierto');
         continue;
       end if;
 
@@ -144,6 +172,8 @@ begin
       body    := jsonb_build_object('tipo', 'mes_alabanza', 'mes', p->>'mes', 'conteos', v_conteos)
     );
   end if;
+
+  perform set_config('arpas.sin_push', '', true);
 
   return jsonb_build_object(
     'asignadas', v_asig,
