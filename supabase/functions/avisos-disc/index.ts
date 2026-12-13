@@ -32,16 +32,22 @@ async function enviar(perfiles: string[], pref: string, aviso: Aviso, clave?: st
     const { error } = await sb.from('push_enviados').insert({ clave });
     if (error) return 0;
   }
-  const [{ data: perfs }, { data: acc }, { data: subs }] = await Promise.all([
+  const [{ data: perfs }, { data: acc }] = await Promise.all([
     sb.from('profiles').select('id, notif, estado').in('id', ids),
     sb.from('modulos_acceso').select('perfil_id').eq('modulo', 'discipulado').in('perfil_id', ids),
-    sb.from('push_suscripciones').select('id, perfil_id, endpoint, p256dh, auth').in('perfil_id', ids),
   ]);
   const enDisc = new Set((acc ?? []).map((a: any) => a.perfil_id));
-  const quiere = new Set((perfs ?? []).filter((p: any) => p.estado === 'aprobado' && enDisc.has(p.id) && ((p.notif ?? {})[pref] ?? DEF[pref])).map((p: any) => p.id));
+  const quiere = (perfs ?? []).filter((p: any) => p.estado === 'aprobado' && enDisc.has(p.id) && ((p.notif ?? {})[pref] ?? DEF[pref])).map((p: any) => p.id as string);
+  return enviarA(quiere, aviso);
+}
+
+/** Envía el aviso a los celulares de estas personas (sin filtrar por preferencias). */
+async function enviarA(ids: string[], aviso: Aviso) {
+  if (!ids.length) return 0;
+  const { data: subs } = await sb.from('push_suscripciones').select('id, perfil_id, endpoint, p256dh, auth').in('perfil_id', ids);
   const carga = JSON.stringify({ ...aviso, url: APP + aviso.url });
   let n = 0;
-  await Promise.all((subs ?? []).filter((s: any) => quiere.has(s.perfil_id)).map(async (s: any) => {
+  await Promise.all((subs ?? []).map(async (s: any) => {
     try {
       await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, carga, { TTL: 3600 * 12 });
       n++;
@@ -205,6 +211,34 @@ async function racha() {
   return enviar(ids, 'd_racha', { title: '🔥 No pierdas tu racha', body: 'Todavía tienes tiempo para el devocional de hoy.', url: '#/d/devocional', tag: 'racha-' + hoy }, `disc-racha-${hoy}`);
 }
 
+// Aviso único por persona al confirmar la propuesta del mes de Alabanza
+async function mesAlabanza(mes: string, conteos: Record<string, number>) {
+  const ids = Object.keys(conteos ?? {});
+  if (!ids.length) return 0;
+  const [{ data: perfs }, accRes] = await Promise.all([
+    sb.from('profiles').select('id, notif, estado').in('id', ids),
+    sb.from('modulos_acceso').select('perfil_id').eq('modulo', 'alabanza').in('perfil_id', ids),
+  ]);
+  // Sin 015 (la tabla no existe) todos tienen acceso
+  const conAcceso = accRes.error ? null : new Set((accRes.data ?? []).map((a: any) => a.perfil_id));
+  const quienes = (perfs ?? []).filter((p: any) =>
+    p.estado === 'aprobado' && (!conAcceso || conAcceso.has(p.id)) && ((p.notif ?? {}).asignacion ?? true)).map((p: any) => p.id as string);
+  const [y, m] = String(mes).split('-').map(Number);
+  const nombreMes = new Date(Date.UTC(y, (m || 1) - 1, 15, 12)).toLocaleString('es-PA', { month: 'long', timeZone: TZ });
+  let n = 0;
+  for (const id of quienes) {
+    const d = Number(conteos[id]) || 0;
+    if (d < 1) continue;
+    n += await enviarA([id], {
+      title: '🎵 Te tocan ' + d + (d === 1 ? ' día' : ' días') + ' en ' + nombreMes,
+      body: 'Entra a Mis días y confirma si puedes servir.',
+      url: '#/mis',
+      tag: 'mes-' + mes,
+    });
+  }
+  return n;
+}
+
 // ---------------------------------------------------------------------
 Deno.serve(async (req) => {
   if (req.headers.get('x-push-secret') !== Deno.env.get('PUSH_SECRET')) return new Response('No autorizado', { status: 401 });
@@ -223,6 +257,7 @@ Deno.serve(async (req) => {
       case 'aprobado': n = await aprobado(b.id, b.mentor); break;
       case 'devocional': n = await devocionalDeHoy(); break;
       case 'racha': n = await racha(); break;
+      case 'mes_alabanza': n = await mesAlabanza(b.mes, b.conteos ?? {}); break;
       default: return new Response('Tipo desconocido', { status: 400 });
     }
     return Response.json({ enviados: n });
