@@ -191,7 +191,7 @@ const opcionesInstrumento = sel => Object.entries(INSTRUMENTOS)
   .map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
 
 const opcionesTono = (sel, lista = TODOS_LOS_TONOS, vacio = 'Sin definir') =>
-  `<option value="">${vacio}</option>` + lista.map(t => `<option value="${esc(t)}"${t === sel ? 'selected' : ''}>${esc(tonoTxt(t))}</option>`).join('');
+  `<option value="">${vacio}</option>` + lista.map(t => `<option value="${esc(t)}" ${t === sel ? 'selected' : ''}>${esc(tonoTxt(t))}</option>`).join('');
 
 // ---------- modal ----------
 const dlg = $('#modal');
