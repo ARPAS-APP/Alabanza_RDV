@@ -562,3 +562,27 @@ test('quien canta y también toca: primero se cubren las voces del mes', () => {
   ['v1', 'v2', 'v3', 'v4', 'g'].forEach((id) => assert.ok(cuenta(res, id) <= 3, `${id} ${cuenta(res, id)}`));
   assert.ok(!Object.values(res).flat().some((p) => p.rol === 'voz' && p.perfil_id === 'p1'));
 });
+
+// --- "También puede" ---
+const mies = ['2026-12-02', '2026-12-09', '2026-12-16', '2026-12-23'];
+const mieDia = (d, as = []) => dia(`${d}T20:00:00.000-05:00`, 'mie', as);
+test('también puede: comparte el instrumento con quien lo toca siempre', () => {
+  const hist = ['2026-11-04', '2026-11-11'].map((d) => mieDia(d, [asig('v1', 'voz'), asig('p1', 'piano')]));
+  const gente = perfiles.map((p) => (p.id === 'b1' ? { ...p, tambien: ['piano'] } : p));
+  const res = PROP.proponerEquipo({ dias: mies.map((d) => mieDia(d)), hist, perfiles: gente, indisp: [] });
+  assert.equal(cuenta(res, 'p1'), 2);
+  assert.equal(cuenta(res, 'b1'), 2);
+});
+test('también puede: no deja vacío su propio puesto', () => {
+  const hist = [dia(dom('2026-11-15'), 'dom', [asig('v1', 'voz'), asig('p1', 'piano'), asig('b1', 'bajo')])];
+  const gente = perfiles.map((p) => (p.id === 'b1' ? { ...p, tambien: ['piano', 'voz'] } : p));
+  const res = PROP.proponerEquipo({ dias: diasDic(), hist, perfiles: gente, indisp: [] });
+  Object.values(res).forEach((ps) => assert.equal(ps.find((p) => p.rol === 'bajo').perfil_id, 'b1'));
+});
+test('también canta: es voz de respaldo, solo cuando las de siempre no alcanzan', () => {
+  const previo = ['2026-11-04', '2026-11-11'].map((d) => mieDia(d, [asig('v1', 'voz')]));
+  const gente = [perfiles[0], { ...perfiles[5], tambien: ['voz'] }];
+  const res = PROP.proponerEquipo({ dias: mies.map((d) => mieDia(d)), hist: previo, previo, maxVoz: 3, perfiles: gente, indisp: [] });
+  assert.equal(cuenta(res, 'v1'), 3);
+  assert.equal(cuenta(res, 'b1'), 1);
+});

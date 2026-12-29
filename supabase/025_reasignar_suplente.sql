@@ -4,12 +4,16 @@
 --   2. El suplente acepta o no; después un administrador aprueba o no.
 --   3. Al aprobar, el suplente toma el puesto y las canciones que le tocaban.
 --   4. El motivo solo lo ven quien lo escribió y los administradores.
+--   5. Cada persona puede tener más de un puesto ("También puede").
 -- Requiere: 009, 015, 018 y 024 ejecutados.
 -- DESPUÉS DE EJECUTAR: vuelve a publicar la Edge Function "avisos-disc"
 -- (tiene el nuevo tipo "cambio_servicio").
 -- Supabase → SQL Editor → New query → pegar todo → Run
 -- Se puede volver a ejecutar sin romper nada.
 -- =====================================================================
+
+-- 0. "También puede": otros puestos de cada persona, además de su instrumento principal
+alter table public.profiles add column if not exists tambien text[] not null default '{}';
 
 -- 1. Solicitudes de cambio. Sin políticas a propósito: solo se usa con las funciones de abajo.
 create table if not exists public.cambios_servicio (
@@ -85,7 +89,7 @@ begin
                and (v.fecha at time zone 'America/Panama')::date between i.desde and i.hasta) then
       return 'Esa persona no está disponible ese día';
     end if;
-    if not exists (select 1 from profiles p where p.id = p_suplente and p.instrumento = v.rol)
+    if not exists (select 1 from profiles p where p.id = p_suplente and (p.instrumento = v.rol or v.rol = any(p.tambien)))
        and not exists (select 1 from asignaciones x where x.perfil_id = p_suplente and x.rol = v.rol and x.estado <> 'rechazado') then
       return 'Esa persona no sirve en ese puesto';
     end if;

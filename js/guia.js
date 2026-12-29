@@ -206,6 +206,7 @@ export const GUIA = [
     items: [
       { b: '✅ Confirmar', d: 'Avisa que vas a servir ese día. Con "Cambiar" puedes reasignar después.' },
       { b: '🔄 Reasignar', d: 'Elige quién te suple y escribe el motivo. Salen personas de ese puesto que están libres ese día; primero las que menos sirven. El motivo solo lo leen los administradores.' },
+      { b: 'También puede', d: 'En Mi perfil marca los otros puestos que cubres, por ejemplo si tocas piano y también cantas. Así apareces como suplente.' },
       { b: 'No encuentro suplente', d: 'Envía la solicitud sin nombre para que un administrador elija a la persona.' },
       { b: 'Cancelar', d: 'Retira tu solicitud mientras no se haya aprobado. El puesto sigue siendo tuyo.' },
       { b: 'Acepto / No acepto', d: 'Cuando alguien te pide que lo suplas. Si aceptas, falta que un administrador lo apruebe.' },

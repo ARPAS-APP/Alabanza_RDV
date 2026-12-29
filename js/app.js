@@ -192,6 +192,17 @@ function embedVideo(url) {
 const opcionesInstrumento = sel => Object.entries(INSTRUMENTOS)
   .map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
 
+/** ¿Esta persona sirve en ese puesto? Su instrumento principal o los de "También puede" (025). */
+const tocaRol = (p, rol) => p?.instrumento === rol || !!p?.tambien?.includes(rol);
+const instrumentosTxt = p => [INSTRUMENTOS[p?.instrumento], ...(p?.tambien || []).filter(r => r !== p.instrumento).map(r => INSTRUMENTOS[r])].filter(Boolean).join(' · ');
+/** Casillas "También puede". Vacío si falta la columna (025). */
+const casillasTambien = p => (p.tambien === undefined ? '' : `<label>También puede</label><div class="tambien">${Object.entries(INSTRUMENTOS)
+  .filter(([k]) => k !== 'otro').map(([k, v]) => `<label class="check"><input type="checkbox" name="tambien" value="${k}" ${p.tambien?.includes(k) ? 'checked' : ''}> ${esc(v)}</label>`).join('')}</div>`);
+const leerTambien = (el, principal) => {
+  const cs = [...el.querySelectorAll('[name=tambien]')];
+  return cs.length ? { tambien: cs.filter(c => c.checked && c.value !== principal).map(c => c.value) } : {};
+};
+
 const opcionesTono = (sel, lista = TODOS_LOS_TONOS, vacio = 'Sin definir') =>
   `<option value="">${vacio}</option>` + lista.map(t => `<option value="${esc(t)}" ${t === sel ? 'selected' : ''}>${esc(tonoTxt(t))}</option>`).join('');
 
@@ -2610,7 +2621,7 @@ function modalDia(s, fechaPreset) {
  * @typedef {{ id: string, fecha: string, tipo_evento_id: string,
  *   asignaciones: { perfil_id: string, rol: string, estado: string, dirige: boolean }[],
  *   items: { cancion_id: string, cantante_id: string|null, backup: boolean }[] }} Dia
- * @typedef {{ id: string, nombre: string, instrumento: string }} Perfil
+ * @typedef {{ id: string, nombre: string, instrumento: string, tambien?: string[] }} Perfil
  * @typedef {{ perfil_id: string, desde: string, hasta: string, motivo: string }} Indisp
  * @typedef {{ perfil_id: string|null, rol: string, dirige: boolean, nuevo: boolean, fijo: boolean }} Puesto
  */
@@ -2701,6 +2712,7 @@ function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados, previo, maxV
     return cmpTxt(ultimoServicio[a] || '', ultimoServicio[b] || '') || cmpTxt(nombre(a), nombre(b));
   };
 
+  const tambien = (id, rol) => !!porId.get(id)?.tambien?.includes(rol);
   const cantoPrevio = new Set(conEquipo.flatMap((d) => d.asignaciones.filter((a) => a.rol === 'voz').map((a) => a.perfil_id)));
 
   const res = {};
@@ -2722,13 +2734,24 @@ function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados, previo, maxV
       const faltan = quiere[rol] - puestos.filter((p) => p.rol === rol && p.fijo).length;
       for (let i = 0; i < faltan; i++) {
         const libre = (id) => porId.has(id) && !usados.has(id) && !noDisponible(id, f) && !bloq.has(id) && !(rol === 'voz' && lleno(id));
-        let nuevo = false;
-        let cands = [...(candHist[`${tipo}|${rol}`] || [])].filter(libre).sort(comparar);
+        let nuevo;
+        const deHist = candHist[`${tipo}|${rol}`] || new Set();
+        const declarados = (perfiles || []).filter((p) => tambien(p.id, rol)).map((p) => p.id);
+        // Quien cubre un segundo puesto no puede dejar vacío el suyo ese día
+        const haceFalta = (id) => {
+          const suyo = porId.get(id)?.instrumento;
+          if (!suyo || suyo === rol || !quiere[suyo]) return false;
+          const quedan = quiere[suyo] - puestos.filter((p) => p.rol === suyo).length;
+          const otros = [...(candHist[`${tipo}|${suyo}`] || [])].filter((x) => x !== id && porId.has(x) && !usados.has(x) && !noDisponible(x, f) && !bloq.has(x));
+          return quedan > 0 && !!candHist[`${tipo}|${suyo}`]?.has(id) && otros.length < quedan;
+        };
+        let cands = [...new Set([...deHist, ...declarados])].filter(libre).sort(comparar);
+        if (cands.some((x) => !haceFalta(x))) cands = cands.filter((x) => !haceFalta(x));
+        else if (cands.length && cands.every((x) => !deHist.has(x))) cands = [];
         // Voces: un instrumentista que no cantó el mes anterior solo entra si no hay más voces
         const habitual = (x) => porId.get(x)?.instrumento === 'voz' || cantoPrevio.has(x);
         if (rol === 'voz' && conEquipo.length && cands.some(habitual)) cands = cands.filter(habitual);
         if (!cands.length) {
-          nuevo = true;
           cands = (perfiles || []).filter((p) => p.instrumento === rol).map((p) => p.id).filter(libre).sort(comparar);
         }
         if (!cands.length) {
@@ -2737,6 +2760,7 @@ function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados, previo, maxV
         }
         // En instrumentos, una voz que ya llegó a su máximo solo entra si no hay nadie más
         const id = cands.find((x) => !(esVoz(x) && lleno(x))) || cands[0];
+        nuevo = !deHist.has(id);
         if (rol === 'voz') cantaMes.add(id);
         usados.add(id);
         carga[id] = (carga[id] || 0) + 1;
@@ -3229,7 +3253,7 @@ async function modalAsignar(s, rolInicial) {
   const nd = pid => ind.find(i => i.perfil_id === pid);
   let rol = ROLES[rolInicial] ? rolInicial : 'voz';
   let asig = [...(s.asignaciones || [])];
-  const relevante = p => p.instrumento === rol;
+  const relevante = p => tocaRol(p, rol);
   const conDirige = () => rol === 'voz' && !st.faltaV4;
   const pintar = () => {
     const gente = aprobados().sort((a, b) => relevante(b) - relevante(a) || a.nombre.localeCompare(b.nombre));
@@ -3463,7 +3487,7 @@ async function vistaPropuesta(ctx) {
     const cands = aprobados().filter(q => !enDia.has(q.id)).sort((a, b) =>
       !!noDispEn(a.id, d) - !!noDispEn(b.id, d) || ha(b.id) - ha(a.id)
       || (cnt.get(a.id) || 0) - (cnt.get(b.id) || 0) || a.nombre.localeCompare(b.nombre));
-    const afin = q => ha(q.id) || q.instrumento === x.rol;
+    const afin = q => ha(q.id) || tocaRol(q, x.rol);
     const propios = cands.filter(afin), otros = cands.filter(q => !afin(q));
     const fila = (q, prim) => {
       const nd = noDispEn(q.id, d), n = cnt.get(q.id) || 0;
@@ -4297,7 +4321,7 @@ async function vistaMis(ctx) {
 /** Quiénes pueden tomar un puesto: con ese instrumento o que ya sirvieron en él, libres ese día. Primero los que menos sirven. */
 function candidatosSuplente({ perfiles, rol, enElDia, sirvieron, noDisp, veces }) {
   return perfiles
-    .filter(p => !enElDia.has(p.id) && !noDisp.has(p.id) && (p.instrumento === rol || sirvieron.has(p.id)))
+    .filter(p => !enElDia.has(p.id) && !noDisp.has(p.id) && (p.instrumento === rol || p.tambien?.includes(rol) || sirvieron.has(p.id)))
     .map(p => ({ ...p, veces: veces.get(p.id) || 0 }))
     .sort((a, b) => a.veces - b.veces || a.nombre.localeCompare(b.nombre));
 }
@@ -4527,7 +4551,7 @@ async function modalReemplazo(s, a) {
   const ya = new Set(s.asignaciones.map(x => x.perfil_id));
   const cands = aprobados().filter(p => !ya.has(p.id))
     .sort((x, y) => noDisp.has(x.id) - noDisp.has(y.id) || (veces.get(x.id) || 0) - (veces.get(y.id) || 0) || x.nombre.localeCompare(y.nombre));
-  const mismo = cands.filter(p => p.instrumento === a.rol), otros = cands.filter(p => p.instrumento !== a.rol);
+  const mismo = cands.filter(p => tocaRol(p, a.rol)), otros = cands.filter(p => !tocaRol(p, a.rol));
   const fila = p => `<div class="item reemp">
       <span class="avatar sm">${esc(iniciales(p.nombre))}</span>
       <div class="info"><b>${esc(p.nombre)}</b>
@@ -5503,7 +5527,7 @@ async function vistaEquipo(ctx) {
     <div class="item" style="cursor:default">
       <span class="avatar sm">${esc(iniciales(p.nombre))}</span>
       <div class="info"><b>${esc(p.nombre)} ${p.rol === 'admin' ? '<span class="tag fijada">Admin</span>' : ''}</b>
-        <small>${esc(INSTRUMENTOS[p.instrumento] || 'Sin instrumento')}${esAdmin() ? ' · ' + esc(p.email || '') : ''}</small></div>
+        <small>${esc(instrumentosTxt(p) || 'Sin instrumento')}${esAdmin() ? ' · ' + esc(p.email || '') : ''}</small></div>
       ${esAdmin() && p.id !== st.uid ? `<button class="btn-ico" data-acc="menu" data-id="${p.id}" aria-label="Opciones">⋯</button>` : ''}
     </div>`;
   app.innerHTML = encabezado('Equipo', { sub: `${aprobados().length} integrantes` }) + `
@@ -5545,6 +5569,7 @@ async function vistaEquipo(ctx) {
       const body = abrirModal(p.nombre, `
         <p class="ayuda" style="margin-top:0">${esc(p.email || '')}</p>
         <label>Instrumento / rol en el equipo</label><select id="mInstr">${opcionesInstrumento(p.instrumento)}</select>
+        ${casillasTambien(p)}
         <button class="btn blk" id="mGuardar">Guardar instrumento</button>
         <button class="btn blk" id="mTonos">🎤 Ver / editar sus tonos</button>
         ${st.hayModulos ? '<button class="btn blk" id="mAccesos">🔑 Accesos a ministerios</button>' : ''}
@@ -5552,7 +5577,7 @@ async function vistaEquipo(ctx) {
         <button class="btn peligro blk" id="mBloq">Desactivar acceso</button>`);
       $('#mTonos', body).onclick = () => modalTonosDe(p.id);
       $('#mAccesos', body) && ($('#mAccesos', body).onclick = () => modalAccesos(p, () => rutear()));
-      $('#mGuardar', body).onclick = () => actualizar(p.id, { instrumento: $('#mInstr', body).value }, 'Guardado');
+      $('#mGuardar', body).onclick = () => actualizar(p.id, { instrumento: $('#mInstr', body).value, ...leerTambien(body, $('#mInstr', body).value) }, 'Guardado');
       $('#mAdmin', body).onclick = () => actualizar(p.id, { rol: p.rol === 'admin' ? 'miembro' : 'admin' }, 'Rol actualizado');
       $('#mBloq', body).onclick = () => confirm(`¿Desactivar a ${p.nombre}?`) && actualizar(p.id, { estado: 'bloqueado' }, 'Desactivado');
     }
@@ -5724,7 +5749,7 @@ function vistaPerfil() {
   app.innerHTML = encabezado('Mi perfil', { atras: st.modulo === 'discipulado' ? '#/d/inicio' : '#/equipo' }) + `
     <form id="fPerfil" class="card">
       <label style="margin-top:0">Nombre</label><input name="nombre" required maxlength="60" value="${esc(p.nombre)}">
-      ${ala ? `<label>Instrumento / rol</label><select name="instrumento">${opcionesInstrumento(p.instrumento)}</select>` : ''}
+      ${ala ? `<label>Instrumento / rol</label><select name="instrumento">${opcionesInstrumento(p.instrumento)}</select>${casillasTambien(p)}` : ''}
       <p class="ayuda">${esc(p.email || '')} · ${p.rol === 'admin' ? 'Administrador' : 'Miembro'}${misMods ? '<br>' + esc(misMods) : ''}</p>
       <button class="btn prim blk">Guardar</button>
     </form>
@@ -5757,7 +5782,7 @@ function vistaPerfil() {
     e.preventDefault();
     ocupado(e.target.querySelector('button'), async () => {
       const f = Object.fromEntries(new FormData(e.target));
-      const cambios = { nombre: f.nombre.trim(), ...(f.instrumento !== undefined ? { instrumento: f.instrumento } : {}) };
+      const cambios = { nombre: f.nombre.trim(), ...(f.instrumento !== undefined ? { instrumento: f.instrumento, ...leerTambien(e.target, f.instrumento) } : {}) };
       const { error } = await sb.from('profiles').update(cambios).eq('id', st.uid);
       if (error) return fallo(error, 'Perfil');
       st.perfil = { ...st.perfil, ...cambios };
