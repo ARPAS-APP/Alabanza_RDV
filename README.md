@@ -96,7 +96,8 @@ Al cambiar archivos de la app, subir la versión de `CACHE` en `sw.js` para que 
 - **Tipos y horarios** (⚙️ en Agenda): día, hora y ensayo predeterminado de cada tipo (Estudio bíblico, Servicio dominical, etc.).
 - **Generar mes**: crea todos los días recurrentes del mes sin duplicar.
 - **Planificación**: tabla del mes con el equipo por rol; toca una celda para asignar.
-- **Confirmación**: cada integrante asignado marca ✅ Confirmar o 🔄 Reasignar (elige suplente y motivo; el suplente acepta y un admin aprueba; `025_reasignar_suplente.sql`).
+- **Confirmación**: cada integrante asignado marca ✅ Confirmar o 🔄 Reasignar (intercambia su día con otra persona y escribe el motivo; la otra persona acepta y un admin aprueba; `025_reasignar_suplente.sql` y `027_intercambio_dias.sql`).
+- **Validar repertorio**: cada voz valida o cambia solo sus canciones, hasta el día anterior, y pide canciones nuevas con enlace de YouTube que aprueba un admin (`026_voces_repertorio.sql`).
 - **Recordatorios**: en el día, un admin ve cuántos faltan por responder y toca 🔔 Recordar (a todos o a una persona). Además sale un recordatorio automático 7, 3 y 1 día antes a las 9:00 am. Llegan como mención en el chat del día (@pendientes) con notificación push.
 - **Publicar en el muro**: publica el resumen del día (se actualiza solo si cambia).
 - **En vivo**: un admin inicia y cambia de canción; a todos les cambia la pantalla, en el tono asignado y con la nota de su instrumento.

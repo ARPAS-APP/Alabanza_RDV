@@ -202,15 +202,26 @@ export const GUIA = [
   },
   {
     modulo: 'alabanza', id: 'reasignar', ico: '🔄', titulo: 'Confirmar o reasignar', ir: '#/mis',
-    intro: 'Responde a los días que te tocan. Si no puedes, eliges a tu suplente y un administrador lo aprueba.',
+    intro: 'Responde a los días que te tocan. Si no puedes, cambias de día con otra persona y un administrador lo aprueba.',
     items: [
       { b: '✅ Confirmar', d: 'Avisa que vas a servir ese día. Con "Cambiar" puedes reasignar después.' },
-      { b: '🔄 Reasignar', d: 'Elige quién te suple y escribe el motivo. Salen personas de ese puesto que están libres ese día; primero las que menos sirven. El motivo solo lo leen los administradores.' },
+      { b: '🔄 Reasignar', d: 'Elige con quién cambias, qué día de esa persona tomas tú y escribe el motivo. Salen personas de ese puesto que están libres ese día; primero las que tienen un día para intercambiar. El motivo solo lo leen los administradores.' },
+      { b: 'Sin intercambio', d: 'Sale cuando esa persona no tiene un día que tú puedas tomar. En ese caso te suple sin que tomes otro.' },
       { b: 'También puede', d: 'En Mi perfil marca los otros puestos que cubres, por ejemplo si tocas piano y también cantas. Así apareces como suplente.' },
       { b: 'No encuentro suplente', d: 'Envía la solicitud sin nombre para que un administrador elija a la persona.' },
       { b: 'Cancelar', d: 'Retira tu solicitud mientras no se haya aprobado. El puesto sigue siendo tuyo.' },
       { b: 'Acepto / No acepto', d: 'Cuando alguien te pide que lo suplas. Si aceptas, falta que un administrador lo apruebe.' },
-      { b: 'Revisar', d: 'Muestra el motivo para aprobar el cambio o no, con un comentario. Al aprobar, el suplente toma el puesto y las canciones.', para: ['admin'] },
+      { b: 'Revisar', d: 'Muestra el motivo para aprobar el cambio o no, con un comentario. Al aprobar se intercambian los dos días, cada uno con sus canciones.', para: ['admin'] },
+    ],
+  },
+  {
+    modulo: 'alabanza', id: 'validar-repertorio', ico: '🎵', titulo: 'Validar y cambiar mis canciones', ir: '#/mis',
+    intro: 'Si cantas un día, revisas tus canciones y cambias las que no te sirvan. Solo las tuyas, y hasta el día anterior.',
+    items: [
+      { b: '✅ Está bien así', d: 'Valida tus canciones de ese día. Todos ven quién ya validó. Si otra persona te cambia una, te avisamos para que valides otra vez.' },
+      { b: 'Cambiar', d: 'Sale en las canciones que cantas tú. Puedes elegir otra canción, el tono o la nota. El cambio vale de una vez y se avisa al equipo del día.' },
+      { b: '➕ Pedir canción nueva', d: 'Para una canción que no está en la app: escribe el título y pega el enlace de YouTube. Si un administrador la aprueba, reemplaza la que elegiste.' },
+      { b: 'Canciones nuevas por aprobar', d: 'Salen en la Agenda, Mis días y en el día. Toca "Revisar" para ver el video y aprobar o no. Al aprobar se crea en Canciones; después agrégale la letra y los acordes.', para: ['admin'] },
     ],
   },
   {
