@@ -56,6 +56,7 @@ Costo: **$0** (GitHub Pages + plan gratis de Supabase).
 17. `019_disc_invitaciones_mentor.sql` ⏳ **ejecutar** y volver a publicar la Edge Function **`avisos-disc`**. Cada mentor tiene su link (`#/registro?m=discipulado&mentor=<id>`) y aprueba a quienes se registran con él (solo como discípulos suyos, solo Discipulado). "No es mi discípulo" pasa la solicitud a quien administra. Quien administra recibe aviso de cada aprobación y ve en Inicio "Discipulado en números" (total, activos 7 y 30 días, mentores, discípulos, nuevos, aprobados por mentores).
 - `022_push_varias_cuentas.sql` ⏳ **ejecutar**. Varias cuentas en el mismo teléfono (familia): un celular puede tener avisos de varias cuentas (índice único por perfil + endpoint). El cambio de cuenta está en `js/cuentas.js`: guarda en `localStorage` (`arpas.cuentas`) el refresh token de cada cuenta y cambia con `refreshSession`, sin cerrar la otra sesión. "Cerrar sesión" cierra y quita solo la cuenta actual (`cerrarSesion()`: cada paso con tiempo máximo y limpieza local garantizada). Cuentas **protegidas** (🔒): no se guarda su token y piden contraseña para volver; obligatorio para mentores y administradores, opcional para el resto en Mi perfil.
 - `023_disc_servicio.sql` ⏳ **ejecutar** y volver a publicar **`avisos-disc`**. Ficha de servicio de Discipulado (`#/d/servicio`): ministerios, sirve/líder, cuántas personas discipula y comentario; cada cambio queda en `disc_servicio_hist` (bitácora). El mentor (o quien administra, a todos) pide actualizarla con `disc_encuestas` → aviso al celular y tarjeta en Inicio. Lo ven la persona, su mentor y quien administra.
+- `024_propuesta_mes.sql` ⏳ **ejecutar** y volver a publicar **`avisos-disc`**: máximo de canciones y backups por tipo de día, marca Backup en el repertorio y `confirmar_propuesta` (guarda la propuesta del mes y manda un solo aviso por persona).
 
 No existen 005 ni 006. Todos se pueden volver a ejecutar sin borrar datos.
 
@@ -81,7 +82,7 @@ No existen 005 ni 006. Todos se pueden volver a ejecutar sin borrar datos.
      - 🎹 Ensayo.
    - **Generar mes:** crea automáticamente los días recurrentes.
    - **Planificación:** tabla del mes por rol, con conteo de participación.
-   - **Equipo del día:** cantores (rol único **Voz**, con marca 👑 **Dirige** por día) e instrumentistas; cada uno marca ✅ Puedo / 🤔 Por confirmar / ❌ No puedo. El admin ve el resumen y envía recordatorios 🔔 (manuales o automáticos).
+   - **Equipo del día:** cantores (rol único **Voz**, con marca 👑 **Dirige** por día) e instrumentistas; cada uno marca ✅ Confirmar o 🔄 Reasignar (suplente + motivo → el suplente acepta → un admin aprueba; tabla `cambios_servicio`, 025). El admin ve el resumen y envía recordatorios 🔔 (manuales o automáticos).
    - **Chat del día:** conversación en tiempo real dentro de cada evento, con pestañas de mensajes privados 1 a 1 (＋ Privado) con el equipo del día.
    - **Publicar en el muro** y **compartir por WhatsApp.**
 4. **Modo en vivo:** un admin inicia desde el día y, al cambiar de canción, a todos les cambia la pantalla en el tono asignado. Cada uno ve arriba la nota general y la de su instrumento. Se puede pasar a modo "Libre".
