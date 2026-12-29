@@ -88,6 +88,12 @@ Datos: los últimos 3 meses antes del mes propuesto (`setlists` con `asignacione
   marcado **nuevo en ese día**.
 - **Elección:** se recorren los días en orden de fecha. Para cada puesto gana el candidato con menos días
   asignados en el mes que se arma; desempate: quien hace más tiempo que no sirve (considerando lo ya propuesto); luego nombre.
+- **Ajuste pedido por la usuaria (2026-12-29):** la cantidad por rol sale del **mes anterior** (si ese tipo no
+  tuvo equipo ese mes, de los 3 meses), y a igual carga va antes quien sirvió menos el mes anterior. Cada voz
+  sirve **como máximo 3 días al mes** (`MAX_VOZ_MES`); si todas llegaron, el puesto queda "Falta". Una voz en
+  su máximo solo toca un instrumento si no hay nadie más. Los instrumentistas no tienen máximo. Se reparten
+  primero las voces de todo el mes y después los instrumentos; un instrumentista que no cantó el mes anterior
+  solo entra de voz si no hay más voces.
 - **Nunca:** alguien "No disponible" ese día (`indisponibilidad` que cubre la fecha); alguien ya puesto en
   otro rol ese mismo día. Si no queda nadie, el puesto queda **"Falta"** (vacío, en rojo).
 - **Quién dirige:** una voz por día. Entre las voces del día, preferir a quienes dirigieron ese tipo en los

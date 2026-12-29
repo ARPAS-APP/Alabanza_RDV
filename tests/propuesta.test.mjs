@@ -478,3 +478,87 @@ test('regla de 4 semanas con canciones guardadas antes del mes', () => {
   });
   assert.ok(res[dias[0].id].some((p) => p.cancion_id === 'r02'));
 });
+
+// --- mes anterior y máximo de días por voz ---
+const voz5 = ['v1', 'v2', 'v3', 'v4', 'v5'].map((id) => ({ id, nombre: id, instrumento: 'voz' }));
+const domingosEne = ['2027-01-03', '2027-01-10', '2027-01-17', '2027-01-24', '2027-01-31'];
+const miercolesEne = ['2027-01-07', '2027-01-14', '2027-01-21', '2027-01-28']; // 01:00Z = miércoles 20:00
+const diasEne = () => [...domingosEne.map((d) => dia(dom(d), 'dom')), ...miercolesEne.map((d) => dia(mie(d), 'mie'))];
+// Noviembre con 3 voces por día; diciembre con 2 los domingos y 1 los miércoles
+const nov = () => [
+  dia(dom('2026-11-08'), 'dom', [asig('v1', 'voz', true), asig('v2', 'voz'), asig('v3', 'voz')]),
+  dia(dom('2026-11-15'), 'dom', [asig('v3', 'voz', true), asig('v4', 'voz'), asig('v5', 'voz')]),
+  dia(dom('2026-11-22'), 'dom', [asig('v1', 'voz', true), asig('v4', 'voz'), asig('v5', 'voz')]),
+  dia(mie('2026-11-12'), 'mie', [asig('v1', 'voz'), asig('v2', 'voz')]),
+  dia(mie('2026-11-19'), 'mie', [asig('v3', 'voz'), asig('v4', 'voz')]),
+  dia(mie('2026-11-26'), 'mie', [asig('v5', 'voz'), asig('v1', 'voz')]),
+];
+const dic = () => [
+  dia(dom('2026-12-06'), 'dom', [asig('v1', 'voz', true), asig('v2', 'voz')]),
+  dia(dom('2026-12-13'), 'dom', [asig('v1', 'voz', true), asig('v3', 'voz')]),
+  dia(mie('2026-12-10'), 'mie', [asig('v1', 'voz', true)]),
+];
+
+test('la cantidad por rol sale del mes anterior; sin días ese mes, de los 3 meses', () => {
+  const dias = diasEne();
+  const previo = dic();
+  const res = PROP.proponerEquipo({ dias, hist: [...nov(), ...previo], previo, perfiles: voz5, indisp: [] });
+  dias.forEach((d) => assert.equal(res[d.id].filter((p) => p.rol === 'voz').length, d.tipo_evento_id === 'dom' ? 2 : 1));
+  const soloDom = previo.filter((d) => d.tipo_evento_id === 'dom');
+  const res2 = PROP.proponerEquipo({ dias, hist: [...nov(), ...soloDom], previo: soloDom, perfiles: voz5, indisp: [] });
+  assert.equal(res2[dias[5].id].filter((p) => p.rol === 'voz').length, 2);
+});
+
+test('ninguna voz pasa de maxVoz días en el mes', () => {
+  const dias = diasEne(); // 14 puestos de voz, 5 voces
+  const previo = dic();
+  const res = PROP.proponerEquipo({ dias, hist: [...nov(), ...previo], previo, perfiles: voz5, indisp: [], maxVoz: 3 });
+  const cargas = voz5.map((p) => cuenta(res, p.id));
+  assert.equal(cargas.reduce((a, b) => a + b, 0), 14);
+  assert.ok(Math.max(...cargas) <= 3, `cargas ${cargas}`);
+  assert.equal(cuenta(res, 'v1'), 2); // quien más sirvió el mes anterior es quien descansa
+});
+
+test('si todas las voces llegaron al máximo, el puesto queda vacío', () => {
+  const dias = diasEne();
+  const previo = dic();
+  const pocos = voz5.slice(0, 2);
+  const res = PROP.proponerEquipo({ dias, hist: [...nov(), ...previo], previo, perfiles: pocos, indisp: [], maxVoz: 3 });
+  pocos.forEach((p) => assert.equal(cuenta(res, p.id), 3));
+  assert.ok(Object.values(res).flat().some((p) => p.rol === 'voz' && p.perfil_id === null));
+});
+
+test('una voz en su máximo no toca un instrumento si hay otra persona', () => {
+  const gente = [{ id: 'v1', nombre: 'A', instrumento: 'voz' }, { id: 'p1', nombre: 'Z', instrumento: 'piano' }];
+  const previo = [
+    dia(dom('2026-12-06'), 'dom', [asig('p1', 'piano')]),
+    dia(dom('2026-12-13'), 'dom', [asig('v1', 'piano')]),
+    dia(mie('2026-12-10'), 'mie', [asig('v1', 'voz', true)]),
+  ];
+  const dias = [
+    ...['2027-01-07', '2027-01-14'].map((d) => dia(mie(d), 'mie')),
+    ...[...domingosEne, '2027-02-07'].map((d) => dia(dom(d), 'dom')),
+  ];
+  const res = PROP.proponerEquipo({ dias, hist: previo, previo, perfiles: gente, indisp: [], maxVoz: 3 });
+  assert.ok(cuenta(res, 'v1') <= 3, `v1 ${cuenta(res, 'v1')}`);
+  dias.forEach((d) => res[d.id].filter((p) => p.rol === 'piano').forEach((p) => assert.ok(p.perfil_id)));
+});
+
+test('quien canta y también toca: primero se cubren las voces del mes', () => {
+  // g canta y toca piano; sin repartir antes las voces, sus días se irían en piano y faltaría una voz
+  const gente = [...voz5.slice(0, 4), { id: 'g', nombre: 'g', instrumento: 'otro' }, { id: 'p1', nombre: 'p1', instrumento: 'piano' }];
+  const previo = [
+    dia(dom('2026-12-06'), 'dom', [asig('v1', 'voz', true), asig('v2', 'voz'), asig('p1', 'piano')]),
+    dia(dom('2026-12-13'), 'dom', [asig('v3', 'voz', true), asig('v4', 'voz'), asig('g', 'piano')]),
+    dia(dom('2026-12-20'), 'dom', [asig('g', 'voz', true), asig('v1', 'voz'), asig('p1', 'piano')]),
+    dia(mie('2026-12-10'), 'mie', [asig('v2', 'voz', true), asig('p1', 'piano')]),
+  ];
+  // p1 cantó una vez en noviembre: no debe entrar como voz si alcanzan las de diciembre
+  const hist = [dia(dom('2026-11-01'), 'dom', [asig('p1', 'voz'), asig('v1', 'voz')]), dia(mie('2026-11-05'), 'mie', [asig('g', 'voz')]),
+    dia(mie('2026-11-12'), 'mie', [asig('v1', 'voz')]), dia(mie('2026-11-19'), 'mie', [asig('v3', 'voz')]), dia(mie('2026-11-26'), 'mie', [asig('v4', 'voz')]), ...previo];
+  const dias = diasEne();
+  const res = PROP.proponerEquipo({ dias, hist, previo, perfiles: gente, indisp: [], maxVoz: 3 });
+  assert.ok(Object.values(res).flat().every((p) => p.perfil_id), 'no falta nadie');
+  ['v1', 'v2', 'v3', 'v4', 'g'].forEach((id) => assert.ok(cuenta(res, id) <= 3, `${id} ${cuenta(res, id)}`));
+  assert.ok(!Object.values(res).flat().some((p) => p.rol === 'voz' && p.perfil_id === 'p1'));
+});

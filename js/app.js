@@ -2625,9 +2625,17 @@ function plantillaEquipo(hist) {
 }
 
 /** Propone el equipo de cada día. Devuelve { [setlistId]: Puesto[] }.
- *  `bloqueados` (opcional): { [setlistId]: perfil_id[] } que dijeron "No puedo" ese día; ahí no se proponen. */
-function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados }) {
-  const plantilla = plantillaEquipo(hist);
+ *  `bloqueados` (opcional): { [setlistId]: perfil_id[] } que dijeron "No puedo" ese día; ahí no se proponen.
+ *  `previo` (opcional): los Dia[] del mes anterior. De ahí sale cuánta gente va por rol (si ese tipo tuvo
+ *  equipo ese mes; si no, de toda la historia) y, a igual carga, va antes quien sirvió menos ese mes.
+ *  `maxVoz` (opcional): máximo de días en el mes para cada voz. */
+function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados, previo, maxVoz }) {
+  const conEquipo = (previo || []).filter((d) => (d.asignaciones || []).length);
+  const plantilla = { ...plantillaEquipo(hist), ...plantillaEquipo(conEquipo) };
+  const sirvioPrevio = {}; // perfil_id -> días que sirvió el mes anterior
+  conEquipo.forEach((d) => new Set(d.asignaciones.map((a) => a.perfil_id)).forEach((id) => {
+    sirvioPrevio[id] = (sirvioPrevio[id] || 0) + 1;
+  }));
   const porId = new Map((perfiles || []).map((p) => [p.id, p]));
   const nombre = (id) => (porId.get(id)?.nombre || '').toLocaleLowerCase('es');
   const cmpTxt = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -2660,34 +2668,43 @@ function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados }) {
   });
 
   const noDisponible = (id, f) => (indisp || []).some((i) => i.perfil_id === id && i.desde <= f && f <= i.hasta);
-  // (días en el mes asc, última vez que sirvió asc [nunca primero], nombre)
+  const lleno = (id) => maxVoz != null && (carga[id] || 0) >= maxVoz;
+  const cantaMes = new Set(); // voces ya puestas en el mes
+  (dias || []).forEach((d) => (d.asignaciones || []).forEach((a) => { if (a.rol === 'voz') cantaMes.add(a.perfil_id); }));
+  const esVoz = (id) => cantaMes.has(id) || porId.get(id)?.instrumento === 'voz';
+  // (días en el mes asc, días el mes anterior asc, última vez que sirvió asc [nunca primero], nombre)
   const comparar = (a, b) => {
-    const c = (carga[a] || 0) - (carga[b] || 0);
+    const c = (carga[a] || 0) - (carga[b] || 0) || (sirvioPrevio[a] || 0) - (sirvioPrevio[b] || 0);
     if (c) return c;
     return cmpTxt(ultimoServicio[a] || '', ultimoServicio[b] || '') || cmpTxt(nombre(a), nombre(b));
   };
 
+  const cantoPrevio = new Set(conEquipo.flatMap((d) => d.asignaciones.filter((a) => a.rol === 'voz').map((a) => a.perfil_id)));
+
   const res = {};
-  [...(dias || [])].sort((a, b) => cmpTxt(a.fecha, b.fecha)).forEach((d) => {
+  const enOrden = [...(dias || [])].sort((a, b) => cmpTxt(a.fecha, b.fecha));
+  enOrden.forEach((d) => {
+    res[d.id] = (d.asignaciones || []).map((a) => ({ perfil_id: a.perfil_id, rol: a.rol, dirige: !!a.dirige, nuevo: false, fijo: true }));
+  });
+
+  // Llena los puestos que faltan de un día, solo de los roles que acepta `cual`
+  const llenar = (d, cual) => {
     const f = diaLocal(d.fecha);
     const tipo = d.tipo_evento_id;
     const quiere = plantilla[tipo] || {};
-    const puestos = [];
-    const usados = new Set();
+    const puestos = res[d.id];
+    const usados = new Set(puestos.map((p) => p.perfil_id).filter(Boolean));
     const bloq = new Set((bloqueados || {})[d.id] || []);
-
-    (d.asignaciones || []).forEach((a) => {
-      usados.add(a.perfil_id);
-      puestos.push({ perfil_id: a.perfil_id, rol: a.rol, dirige: !!a.dirige, nuevo: false, fijo: true });
-    });
-
-    const roles = [...new Set([...ORDEN_ROLES_PROP, ...Object.keys(quiere)])].filter((r) => quiere[r]);
+    const roles = [...new Set([...ORDEN_ROLES_PROP, ...Object.keys(quiere)])].filter((r) => quiere[r] && cual(r));
     roles.forEach((rol) => {
       const faltan = quiere[rol] - puestos.filter((p) => p.rol === rol && p.fijo).length;
       for (let i = 0; i < faltan; i++) {
-        const libre = (id) => porId.has(id) && !usados.has(id) && !noDisponible(id, f) && !bloq.has(id);
+        const libre = (id) => porId.has(id) && !usados.has(id) && !noDisponible(id, f) && !bloq.has(id) && !(rol === 'voz' && lleno(id));
         let nuevo = false;
         let cands = [...(candHist[`${tipo}|${rol}`] || [])].filter(libre).sort(comparar);
+        // Voces: un instrumentista que no cantó el mes anterior solo entra si no hay más voces
+        const habitual = (x) => porId.get(x)?.instrumento === 'voz' || cantoPrevio.has(x);
+        if (rol === 'voz' && conEquipo.length && cands.some(habitual)) cands = cands.filter(habitual);
         if (!cands.length) {
           nuevo = true;
           cands = (perfiles || []).filter((p) => p.instrumento === rol).map((p) => p.id).filter(libre).sort(comparar);
@@ -2696,14 +2713,24 @@ function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados }) {
           puestos.push({ perfil_id: null, rol, dirige: false, nuevo: false, fijo: false });
           continue;
         }
-        const id = cands[0];
+        // En instrumentos, una voz que ya llegó a su máximo solo entra si no hay nadie más
+        const id = cands.find((x) => !(esVoz(x) && lleno(x))) || cands[0];
+        if (rol === 'voz') cantaMes.add(id);
         usados.add(id);
         carga[id] = (carga[id] || 0) + 1;
         if (!ultimoServicio[id] || f > ultimoServicio[id]) ultimoServicio[id] = f; // cuenta lo ya propuesto
         puestos.push({ perfil_id: id, rol, dirige: false, nuevo, fijo: false });
       }
     });
+  };
+  // Primero las voces de todo el mes: así quien canta y también toca no gasta sus días en el instrumento
+  enOrden.forEach((d) => llenar(d, (r) => r === 'voz'));
+  enOrden.forEach((d) => llenar(d, (r) => r !== 'voz'));
 
+  enOrden.forEach((d) => {
+    const f = diaLocal(d.fecha);
+    const tipo = d.tipo_evento_id;
+    const puestos = res[d.id];
     // Quién dirige: si ya hay uno fijo se queda; si no, rota entre las voces propuestas
     // (una voz fija no cambia: confirmar_propuesta no la manda, y el 👑 se perdería).
     const voces = puestos.filter((p) => p.rol === 'voz' && p.perfil_id && !p.fijo);
@@ -2722,7 +2749,6 @@ function proponerEquipo({ dias, hist, perfiles, indisp, bloqueados }) {
       dirigidos[elegida.perfil_id] = (dirigidos[elegida.perfil_id] || 0) + 1;
       ultimoDirigio[elegida.perfil_id] = f;
     }
-    res[d.id] = puestos;
   });
   return res;
 }
@@ -2954,6 +2980,8 @@ function borrarBorrador(mes) {
   try { localStorage.removeItem(claveBorrador(mes)); } catch { /* nada */ }
 }
 
+const MAX_VOZ_MES = 3; // días que sirve cada voz al mes, como máximo
+
 /** Reúne los datos del mes y de los 3 meses anteriores, y arma la propuesta de equipo y repertorio. */
 async function armarPropuesta(mes, tipoIds) {
   const [ini, fin] = rangoMes(mes);
@@ -2997,7 +3025,9 @@ async function armarPropuesta(mes, tipoIds) {
   const canciones = rCan.data || [], tonos = rTon.data || [];
   const hist = [...historial.values()];
   const perfiles = aprobados();
-  const equipo = PROP.proponerEquipo({ dias, hist: histDias, perfiles, indisp, bloqueados });
+  const iniPrevio = new Date(ini.getFullYear(), ini.getMonth() - 1, 1);
+  const previo = histDias.filter(d => new Date(d.fecha) >= iniPrevio);
+  const equipo = PROP.proponerEquipo({ dias, hist: histDias, perfiles, indisp, bloqueados, previo, maxVoz: MAX_VOZ_MES });
   const repertorio = PROP.proponerRepertorio({
     dias: [...dias, ...otros], equipo, tipos: st.tipos, canciones,
     historial: PROP.historialConProximas(hist, proximas), histItems, tonos, histDias,
