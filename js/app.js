@@ -35,6 +35,8 @@ const st = {
   seguirVivo: true,     // seguir al líder en modo en vivo
   faltaV7: false,       // true si falta ejecutar 007_menciones_push.sql
   faltaV24: false,      // true si falta ejecutar 024_propuesta_mes.sql
+  faltaV25: false,      // true si falta ejecutar 025_reasignar_suplente.sql
+  cambios: [],          // solicitudes de cambio que me tocan (mis_cambios de 025)
   menNoLeidas: 0,       // menciones sin leer
   canalGlobal: null,    // canal de tiempo real de mis menciones
   historial: null,      // cancion_id -> { ultima_vez, veces_90d, veces_total }
@@ -770,6 +772,7 @@ async function vistaMuro(ctx) {
     const { acc, id } = el.dataset;
     const post = app._posts?.get(id);
     try {
+      if (await accCambio(el)) return;
       if (acc === 'mas') { st.muroLimite += 20; await render(); }
       else if (acc === 'nuevo') modalPost(null, render);
       else if (acc === 'editar') modalPost(post, render);
@@ -2163,7 +2166,7 @@ function modalTonos(c, tonos, alGuardar, preCantante) {
 const DIAS_SEM = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const DIAS_INI = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
 const ICON_ESTADO = { confirmado: '✅', por_confirmar: '🤔', rechazado: '❌', pendiente: '⏳' };
-const TXT_ESTADO = { confirmado: 'Puede', por_confirmar: 'Por confirmar', rechazado: 'No puede', pendiente: 'Sin responder' };
+const TXT_ESTADO = { confirmado: 'Confirmado', por_confirmar: 'Por confirmar', rechazado: 'No puede', pendiente: 'Sin responder' };
 const SIN_CONFIRMAR = ['pendiente', 'por_confirmar'];
 const TOAST_ESTADO = { confirmado: '¡Gracias! Confirmado ✅', por_confirmar: 'Anotado: por confirmar 🤔', rechazado: 'Avisamos que no puedes ❌' };
 /** Avisa si falta ejecutar 009 (estado nuevo o recordatorios). Devuelve true si era ese el error. */
@@ -2175,11 +2178,27 @@ function avisoV9(error) {
   }
   return false;
 }
-/** Botones Puedo / Por confirmar / No puedo. actual = estado actual (para resaltar). */
-const botonesEstado = (acc, extra, actual, corto = false) => `
-  <button class="btn sm ${actual === 'confirmado' ? 'prim' : ''}" data-acc="${acc}" ${extra} data-estado="confirmado">✅${corto ? '' : ' Puedo'}</button>
-  <button class="btn sm ${actual === 'por_confirmar' ? 'aviso' : ''}" data-acc="${acc}" ${extra} data-estado="por_confirmar" title="Por confirmar">🤔${corto ? '' : ' Por confirmar'}</button>
-  <button class="btn sm ${actual === 'rechazado' ? 'peligro' : ''}" data-acc="${acc}" ${extra} data-estado="rechazado" title="No puedo">❌${corto ? '' : ' No puedo'}</button>`;
+/** Botones Confirmar / Reasignar para mis puestos (ids). Si ya pedí un cambio, muestra en qué va. */
+const botonesEstado = (acc, ids, actual) => {
+  const enCurso = ids.map(cambioActivo).filter(Boolean);
+  const libres = ids.filter(id => !cambioActivo(id));
+  const datos = `data-id="${libres[0]}" data-ids="${libres.join(',')}"`;
+  return enCurso.map(c => `<div class="cambio-curso"><span>🔄 ${c.estado === 'suplente'
+      ? `Esperando que <b>${esc(nombreDe(c.suplente_id))}</b> acepte`
+      : `En aprobación${c.suplente_id ? ` · <b>${esc(nombreDe(c.suplente_id))}</b> aceptó` : ' · sin suplente'}`}${ids.length > 1 ? ` (${esc(ROLES[c.rol] || c.rol)})` : ''}</span>
+      <button class="btn-link" data-acc="cambio-cancelar" data-id="${c.id}">Cancelar</button></div>`).join('')
+    + (libres.length ? `
+  <button class="btn sm ${actual === 'confirmado' ? 'prim' : ''}" data-acc="${acc}" ${datos} data-estado="confirmado">✅ Confirmar</button>
+  <button class="btn sm" data-acc="reasignar" ${datos}>🔄 Reasignar</button>` : '');
+};
+const cambioActivo = id => st.cambios.find(c => c.asignacion_id === id && c.solicitante_id === st.uid && ['suplente', 'admin'].includes(c.estado));
+/** Aviso de por qué volvió a mí un puesto que quise reasignar. */
+const notaCambio = asigs => asigs.filter(a => a.estado !== 'confirmado').map(a => {
+  const c = st.cambios.find(x => x.asignacion_id === a.id && x.solicitante_id === st.uid && ['no_acepto', 'rechazado'].includes(x.estado));
+  if (!c) return '';
+  return `<p class="cambio-nota">${c.estado === 'no_acepto' ? `${esc(nombreDe(c.suplente_id))} no puede suplirte. Elige a otra persona.`
+    : `Tu cambio no se aprobó${c.comentario ? `: “${esc(c.comentario)}”` : '.'}`}</p>`;
+}).join('');
 const SEL_ASIG = () => (st.faltaV4 ? 'id, perfil_id, rol, estado' : 'id, perfil_id, rol, estado, dirige');
 const selDia = () => `*, asignaciones(${SEL_ASIG()})`;
 const SEL_ITEMS_BASE = '*, cancion:canciones(id, titulo, artista, tono_original)';
@@ -2377,15 +2396,15 @@ function filaDia(s, { ensayo = false } = {}) {
 
 /** Tarjeta "Te toca servir" con botones de confirmación. */
 function tarjetaPorConfirmar(asigs) {
-  if (!asigs.length) return '';
-  return `<div class="card confirmar">
+  if (!asigs.length) return tarjetaCambios();
+  return tarjetaCambios() + `<div class="card confirmar">
     <div style="font-weight:800;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">🙋 Te toca servir <a href="#/mis" class="ayuda" style="margin:0;font-weight:600">Mis días ›</a></div>
     ${asigs.map(a => `
       <div class="conf-fila">
         <a href="#/dia/${a.setlist.id}" class="info"><b>${esc(tipoDe(a.setlist).emoji)} ${esc(a.setlist.titulo)}</b>
           <small>${fmtCorta(a.setlist.fecha)} · ${fmtHora(a.setlist.fecha)} · ${esc(etiquetaRol(a))}</small></a>
-        ${botonesEstado('conf', `data-id="${a.id}"`, a.estado, true)}
-      </div>`).join('')}
+        ${botonesEstado('conf', [a.id], a.estado)}
+      </div>${notaCambio([a])}`).join('')}
   </div>`;
 }
 
@@ -2399,9 +2418,9 @@ async function responderAsignacion(id, estado) {
 
 async function misPendientes() {
   if (st.faltaV2) return [];
-  const { data } = await conCache('pendientes', sb.from('asignaciones')
+  const [{ data }] = await Promise.all([conCache('pendientes', sb.from('asignaciones')
     .select(`${SEL_ASIG()}, setlist:setlists(id, titulo, fecha, tipo_evento_id, tipo)`)
-    .eq('perfil_id', st.uid).in('estado', SIN_CONFIRMAR));
+    .eq('perfil_id', st.uid).in('estado', SIN_CONFIRMAR)), cargarCambios()]);
   const limite = Date.now() - 12 * 3600e3;
   return (data || []).filter(a => a.setlist && new Date(a.setlist.fecha) >= limite)
     .sort((a, b) => a.setlist.fecha.localeCompare(b.setlist.fecha));
@@ -2477,6 +2496,7 @@ async function vistaAgenda(ctx) {
         <button class="btn sm" data-acc="generar">🗓️ Generar mes</button>
         <a class="btn sm" href="#/plan?mes=${mes}">📋 Planificación</a>
         <button class="btn sm" data-acc="tipos">⚙️ Tipos y horarios</button>
+        ${Object.values(porDia).flat().some(x => new Date(x.s.fecha) >= ini && new Date(x.s.fecha) < fin) ? '<button class="btn sm peligro" data-acc="eliminar-mes">🗑️ Eliminar mes</button>' : ''}
       </div>` : ''}
       <div class="card cal">
         <div class="cal-head">
@@ -2504,7 +2524,9 @@ async function vistaAgenda(ctx) {
     const el = e.target.closest('[data-acc]');
     if (!el) return;
     const acc = el.dataset.acc;
-    if (acc === 'conf') responderAsignacion(el.dataset.id, el.dataset.estado);
+    if (ACC_CAMBIO.includes(acc)) accCambio(el);
+    else if (acc === 'conf') responderAsignacion(el.dataset.id, el.dataset.estado);
+    else if (acc === 'eliminar-mes') modalEliminarMes(mes);
     else if (acc === 'mios') { soloMios = el.dataset.v === '1'; pintar(); }
     else if (acc === 'nuevo') modalDia(null, el.dataset.fecha);
     else if (acc === 'generar') modalGenerarMes(mes);
@@ -3941,6 +3963,7 @@ async function vistaDia(ctx) {
     conCache('dia:' + ctx.id, sb.from('setlists').select(st.faltaV2 ? '*' : selDia()).eq('id', ctx.id).maybeSingle()),
     conCache('items:' + ctx.id, sb.from('setlist_items').select(selItems()).eq('setlist_id', ctx.id).order('orden')),
     st.faltaV2 ? Promise.resolve({ data: null }) : sb.from('en_vivo').select('*').eq('setlist_id', ctx.id).maybeSingle(),
+    cargarCambios(),
   ]);
   if (!ctx.vigente()) return;
   if (rs.error || ri.error) return fallo(rs.error || ri.error, 'Día');
@@ -3969,7 +3992,7 @@ async function vistaDia(ctx) {
     const as = s.asignaciones.filter(a => roles.includes(a.rol)).sort(ordenAsig);
     return `<div class="seccion-t">${titulo}</div>` + (as.length
       ? `<div class="card equipo-dia">${as.map(a => `<div class="eq-fila ${a.estado}">
-          <span class="eq-rol">${esc(etiquetaRol(a))}</span><b>${esc(nombreDe(a.perfil_id))}</b><span title="${TXT_ESTADO[a.estado] || a.estado}">${ICON_ESTADO[a.estado] || ''}</span>${esAdmin() && SIN_CONFIRMAR.includes(a.estado) && a.perfil_id !== st.uid && !st.faltaV7 ? `<button class="eq-rec" data-acc="recordar-uno" data-perfil="${a.perfil_id}" title="Enviar recordatorio" aria-label="Enviar recordatorio">🔔</button>` : ''}${esAdmin() && a.estado === 'rechazado' ? `<button class="eq-rec" data-acc="reemplazar" data-asig="${a.id}" title="Buscar reemplazo" aria-label="Buscar reemplazo">🔄</button>` : ''}</div>`).join('')}</div>`
+          <span class="eq-rol">${esc(etiquetaRol(a))}</span><b>${esc(nombreDe(a.perfil_id))}</b>${esAdmin() && st.cambios.some(c => c.asignacion_id === a.id && ['suplente', 'admin'].includes(c.estado)) ? '<span title="Pidió reasignar">🔄</span>' : ''}<span title="${TXT_ESTADO[a.estado] || a.estado}">${ICON_ESTADO[a.estado] || ''}</span>${esAdmin() && SIN_CONFIRMAR.includes(a.estado) && a.perfil_id !== st.uid && !st.faltaV7 ? `<button class="eq-rec" data-acc="recordar-uno" data-perfil="${a.perfil_id}" title="Enviar recordatorio" aria-label="Enviar recordatorio">🔔</button>` : ''}${esAdmin() && a.estado === 'rechazado' ? `<button class="eq-rec" data-acc="reemplazar" data-asig="${a.id}" title="Buscar reemplazo" aria-label="Buscar reemplazo">🔄</button>` : ''}</div>`).join('')}</div>`
       : '<p class="ayuda">Sin asignar.</p>');
   };
 
@@ -3984,7 +4007,8 @@ async function vistaDia(ctx) {
     </div>
     ${mios.length ? `<div class="card confirmar">
       <div><b>🙋 Te toca:</b> ${mios.map(a => esc(etiquetaRol(a))).join(', ')}</div>
-      <div class="fila" style="margin-top:10px">${botonesEstado('conf-mio', '', estadoMio)}</div></div>` : ''}
+      ${notaCambio(mios)}<div class="fila mis-conf" style="margin:10px 0 0">${botonesEstado('conf-mio', mios.map(a => a.id), estadoMio)}</div></div>` : ''}
+    ${tarjetaCambios(s.id)}
     ${vivo ? `<div class="card vivo-banner"><span class="punto-vivo"></span><div class="info"><b>En vivo ahora</b><small>Canción ${vivo.indice + 1} de ${items.length}</small></div>
         <button class="btn prim sm" data-acc="vivo-unirse">Unirme</button>
         ${esAdmin() ? '<button class="btn sm" data-acc="vivo-fin">Terminar</button>' : ''}</div>`
@@ -4070,6 +4094,7 @@ async function vistaDia(ctx) {
     const acc = el.dataset.acc, i = +el.dataset.i, it = items[i];
     try {
       if (acc === 'drag') return;
+      if (await accCambio(el)) return;
       if (acc === 'historial-rep') return modalHistorialRep(s);
       if (acc === 'abrir') irCancion(i, !!vivo);
       else if (acc === 'quitar') {
@@ -4089,7 +4114,7 @@ async function vistaDia(ctx) {
       else if (acc === 'compartir') compartirDia(s, items);
       else if (acc === 'publicar') modalPublicarDia(s);
       else if (acc === 'conf-mio') {
-        const { error } = await sb.from('asignaciones').update({ estado: el.dataset.estado }).in('id', mios.map(a => a.id));
+        const { error } = await sb.from('asignaciones').update({ estado: el.dataset.estado }).in('id', el.dataset.ids.split(','));
         if (error) { if (avisoV9(error)) return; throw error; }
         toast(TOAST_ESTADO[el.dataset.estado]); actualizarBadgeMis(); rutear();
       }
@@ -4135,7 +4160,8 @@ async function vistaDia(ctx) {
 async function actualizarBadgeMis() {
   try {
     const pend = await misPendientes();
-    const n = new Set(pend.filter(a => a.estado === 'pendiente').map(a => a.setlist.id)).size;
+    const n = new Set(pend.filter(a => a.estado === 'pendiente' && !cambioActivo(a.id)).map(a => a.setlist.id)).size
+      + st.cambios.filter(paraMiSuplencia).length;
     const b = $('#badgeMis');
     if (b) { b.hidden = !n; b.textContent = n > 9 ? '9+' : n; }
   } catch {}
@@ -4152,9 +4178,9 @@ async function vistaMis(ctx) {
   cargando('Mis días');
   if (st.faltaV2) { app.innerHTML = encabezado('Mis días') + avisoV2(); return; }
   const desde = isoSinMs(new Date(Date.now() - 45 * 86400e3));
-  const r = await conCache('mis-dias', sb.from('asignaciones')
+  const [r] = await Promise.all([conCache('mis-dias', sb.from('asignaciones')
     .select(`${SEL_ASIG()}, setlist:setlists!inner(${selDia()}, setlist_items(${selItems()}))`)
-    .eq('perfil_id', st.uid).gte('setlist.fecha', desde));
+    .eq('perfil_id', st.uid).gte('setlist.fecha', desde)), cargarCambios()]);
   if (!ctx.vigente()) return;
   if (r.error) return fallo(r.error, 'Mis días');
 
@@ -4187,13 +4213,13 @@ async function vistaMis(ctx) {
     if (!rb.error) bpm = new Map((rb.data || []).filter(c => c.bpm).map(c => [c.id, c.bpm]));
   }
 
-  const porResponder = proximos.filter(d => d.mios.some(a => a.estado === 'pendiente')).length;
+  const porResponder = proximos.filter(d => d.mios.some(a => a.estado === 'pendiente' && !cambioActivo(a.id))).length;
   const tarjeta = d => {
     const { s, mios, items } = d;
     const t = tipoDe(s);
     const estado = mios.every(a => a.estado === mios[0].estado) ? mios[0].estado : '';
-    // ya respondió (Puedo / No puedo): se oculta la barra y queda un resumen con "Cambiar"
-    const respondido = estado === 'confirmado' || estado === 'rechazado';
+    // ya confirmó (o avisó antes que no podía): se oculta la barra y queda un resumen con "Cambiar"
+    const respondido = (estado === 'confirmado' || estado === 'rechazado') && !mios.some(a => cambioActivo(a.id));
     const falta = cuantoFalta(s.fecha);
     const companeros = s.asignaciones.filter(a => a.perfil_id !== st.uid && a.estado !== 'rechazado').sort(ordenAsig);
     const misCanciones = items.filter(i => i.cantante_id === st.uid).length;
@@ -4207,9 +4233,9 @@ async function vistaMis(ctx) {
         ${falta ? `<span class="tag ${falta === 'Hoy' || falta === 'Mañana' ? 'warn' : ''}">${falta}</span>` : ''}
       </div>
       <div class="mis-rol">Te toca: ${mios.map(a => `<b>${esc(rolMio(a))}</b>`).join(' + ')}${misCanciones ? ` · cantas ${misCanciones} canción${misCanciones > 1 ? 'es' : ''}` : ''}</div>
-      ${respondido ? `<div class="mis-conf-ok ${estado}">${estado === 'confirmado' ? '✅ Confirmaste que puedes' : '❌ Avisaste que no puedes'}
+      ${respondido ? `<div class="mis-conf-ok ${estado}">${estado === 'confirmado' ? '✅ Confirmaste' : '❌ Avisaste que no puedes'}
           <button class="btn-link" data-acc="cambiar-conf">Cambiar</button></div>` : ''}
-      <div class="fila mis-conf"${respondido ? ' hidden' : ''}>${botonesEstado('conf-mis', `data-ids="${mios.map(a => a.id).join(',')}"`, estado)}</div>
+      ${notaCambio(mios)}<div class="fila mis-conf"${respondido ? ' hidden' : ''}>${botonesEstado('conf-mis', mios.map(a => a.id), estado)}</div>
       ${s.notas ? `<p class="post-texto mis-nota">${esc(s.notas)}</p>` : ''}
       <div class="mis-rep">
         <div class="mis-rep-t">🎵 Repertorio${items.length ? ` (${items.length})` : ''}</div>
@@ -4234,7 +4260,8 @@ async function vistaMis(ctx) {
 
   app.innerHTML = encabezado('Mis días', { sub: proximos.length ? `${proximos.length} próximo${proximos.length > 1 ? 's' : ''}` : '',
     derecha: '<button class="btn-ico" data-acc="calendario" aria-label="Agregar a mi calendario" title="Agregar a mi calendario">📅</button>' }) + `
-    ${porResponder ? `<div class="card aviso-mis">⏳ Tienes <b>${porResponder}</b> día${porResponder > 1 ? 's' : ''} por responder. Marca si puedes servir.</div>` : ''}
+    ${porResponder ? `<div class="card aviso-mis">⏳ Tienes <b>${porResponder}</b> día${porResponder > 1 ? 's' : ''} por responder. Confirma o reasigna.</div>` : ''}
+    ${tarjetaCambios()}
     ${proximos.map(tarjeta).join('') || `<div class="vacio"><span class="grande">🙌</span>No tienes días asignados próximamente.<br><a href="#/agenda">Ver la agenda</a></div>`}
     ${pasados.length ? `<details class="mis-pasados"><summary>Días anteriores (${pasados.length})</summary>
       <div class="lista">${pasados.map(d => filaDia(d.s)).join('')}</div></details>` : ''}`;
@@ -4243,6 +4270,7 @@ async function vistaMis(ctx) {
     const el = e.target.closest('[data-acc]');
     if (!el) return;
     try {
+      if (await accCambio(el)) return;
       if (el.dataset.acc === 'conf-mis') {
         const { error } = await sb.from('asignaciones').update({ estado: el.dataset.estado }).in('id', el.dataset.ids.split(','));
         if (error) { if (avisoV9(error)) return; throw error; }
@@ -4261,6 +4289,227 @@ async function vistaMis(ctx) {
   };
 }
 
+
+// ---------------------------------------------------------------------
+// REASIGNAR: quien sirve elige suplente → el suplente acepta → un admin aprueba (025)
+// ---------------------------------------------------------------------
+// >>> SUPLENTES (funciones puras)
+/** Quiénes pueden tomar un puesto: con ese instrumento o que ya sirvieron en él, libres ese día. Primero los que menos sirven. */
+function candidatosSuplente({ perfiles, rol, enElDia, sirvieron, noDisp, veces }) {
+  return perfiles
+    .filter(p => !enElDia.has(p.id) && !noDisp.has(p.id) && (p.instrumento === rol || sirvieron.has(p.id)))
+    .map(p => ({ ...p, veces: veces.get(p.id) || 0 }))
+    .sort((a, b) => a.veces - b.veces || a.nombre.localeCompare(b.nombre));
+}
+/** Qué días se eliminan de un mes: por defecto solo los que no han pasado. */
+function diasAEliminar(dias, { ahora, conPasados }) {
+  return dias.filter(d => conPasados || new Date(d.fecha).getTime() >= ahora);
+}
+// <<< SUPLENTES
+const ACC_CAMBIO = ['reasignar', 'cambio-cancelar', 'cambio-acepto', 'cambio-no', 'cambio-revisar'];
+const paraMiSuplencia = c => c.estado === 'suplente' && c.suplente_id === st.uid;
+
+async function cargarCambios() {
+  if (st.faltaV2 || !st.uid) return;
+  const { data, error } = await conCache('cambios', sb.rpc('mis_cambios'));
+  if (error) { if (error.code === 'PGRST202') st.faltaV25 = true; st.cambios = []; return; }
+  st.faltaV25 = false;
+  st.cambios = data || [];
+}
+
+/** Tarjetas "te piden suplir" y "cambios por aprobar". Con setlistId, solo las de ese día (y las que esperan al suplente). */
+function tarjetaCambios(setlistId = null) {
+  const cs = st.cambios.filter(c => !setlistId || c.setlist.id === setlistId);
+  const dia = c => `<small>${esc(tipoDe(c.setlist).emoji)} ${esc(c.setlist.titulo)} · ${fmtCorta(c.setlist.fecha)} · ${fmtHora(c.setlist.fecha)}</small>`;
+  const puesto = c => `${esc(ROLES[c.rol] || c.rol)}${c.dirige ? ' · 👑 Dirige' : ''}`;
+  const mias = cs.filter(paraMiSuplencia);
+  const porAprobar = esAdmin() ? cs.filter(c => c.estado === 'admin') : [];
+  const esperando = esAdmin() && setlistId ? cs.filter(c => c.estado === 'suplente' && !paraMiSuplencia(c) && c.solicitante_id !== st.uid) : [];
+  return (mias.length ? `<div class="card confirmar"><div class="cambio-t">🙏 Te piden suplir</div>${mias.map(c => `
+      <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → tú · ${puesto(c)}</b>${dia(c)}</div>
+        <div class="fila"><button class="btn sm prim" data-acc="cambio-acepto" data-id="${c.id}">Acepto</button>
+        <button class="btn sm" data-acc="cambio-no" data-id="${c.id}">No acepto</button></div></div>`).join('')}</div>` : '')
+    + (porAprobar.length || esperando.length ? `<div class="card confirmar"><div class="cambio-t">🔄 Cambios por aprobar</div>${porAprobar.map(c => `
+      <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → ${c.suplente_id ? esc(nombreDe(c.suplente_id)) : 'sin suplente'} · ${puesto(c)}</b>${dia(c)}
+        <small>Motivo: ${esc(c.motivo)}</small></div>
+        <div class="fila"><button class="btn sm prim" data-acc="cambio-revisar" data-id="${c.id}">Revisar</button></div></div>`).join('')}${esperando.map(c => `
+      <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → ${esc(nombreDe(c.suplente_id))} · ${puesto(c)}</b><small>Falta que ${esc(nombreDe(c.suplente_id))} acepte · Motivo: ${esc(c.motivo)}</small></div></div>`).join('')}</div>` : '');
+}
+
+/** Llama una función de 025 y refresca. Devuelve true si salió bien. */
+async function rpcCambio(fn, args, ok) {
+  const { error } = await sb.rpc(fn, args);
+  if (error) {
+    if (error.code === 'PGRST202') toast(esAdmin() ? 'Ejecuta supabase/025_reasignar_suplente.sql en Supabase' : 'Esta opción aún no está activada', true);
+    else fallo(error, 'Cambio');
+    return false;
+  }
+  cerrarModal(); toast(ok);
+  await actualizarBadgeMis(); rutear();
+  return true;
+}
+
+/** Botones de reasignar en cualquier vista. Devuelve true si el botón era de aquí. */
+async function accCambio(el) {
+  const { acc, id } = el.dataset;
+  if (!ACC_CAMBIO.includes(acc)) return false;
+  const c = st.cambios.find(x => x.id === id);
+  if (acc === 'reasignar') await modalReasignar(el.dataset.ids.split(','));
+  else if (acc === 'cambio-revisar') { if (c) await modalResolverCambio(c); }
+  else if (acc === 'cambio-cancelar') {
+    if (confirm('¿Cancelar la solicitud? El puesto sigue siendo tuyo.')) await ocupado(el, () => rpcCambio('cancelar_cambio', { p_cambio: id }, 'Solicitud cancelada'));
+  } else if (acc === 'cambio-acepto') {
+    await ocupado(el, () => rpcCambio('responder_suplencia', { p_cambio: id, p_acepta: true }, '¡Gracias! Falta que un administrador lo apruebe'));
+  } else if (confirm('¿Seguro que no aceptas? Se le avisa para que elija a otra persona.')) {
+    await ocupado(el, () => rpcCambio('responder_suplencia', { p_cambio: id, p_acepta: false }, 'Listo, le avisamos'));
+  }
+  return true;
+}
+
+/** Candidatos para un puesto de un día, con cuántos días sirven ese mes. */
+async function buscarSuplentes(setlistId, fecha, rol) {
+  const f = new Date(fecha), k = claveDia(f);
+  const ini = isoSinMs(new Date(f.getFullYear(), f.getMonth(), 1)), fin = isoSinMs(new Date(f.getFullYear(), f.getMonth() + 1, 1));
+  const antes = isoSinMs(new Date(f.getFullYear(), f.getMonth() - 6, 1));
+  const sel = 'perfil_id, setlist_id, setlist:setlists!inner(fecha)';
+  const [ind, dia, mes, hist] = await Promise.all([
+    cargarIndisp(k, k),
+    sb.from('asignaciones').select('perfil_id').eq('setlist_id', setlistId),
+    sb.from('asignaciones').select(sel).neq('estado', 'rechazado').gte('setlist.fecha', ini).lt('setlist.fecha', fin),
+    sb.from('asignaciones').select(sel).eq('rol', rol).neq('estado', 'rechazado').gte('setlist.fecha', antes),
+  ]);
+  const er = dia.error || mes.error || hist.error;
+  if (er) throw er;
+  const dias = new Map();
+  mes.data.forEach(x => dias.set(x.perfil_id, (dias.get(x.perfil_id) || new Set()).add(x.setlist_id)));
+  return candidatosSuplente({
+    perfiles: aprobados(), rol,
+    enElDia: new Set(dia.data.map(x => x.perfil_id)),
+    sirvieron: new Set(hist.data.map(x => x.perfil_id)),
+    noDisp: new Set(ind.map(i => i.perfil_id)),
+    veces: new Map([...dias].map(([id, d]) => [id, d.size])),
+  });
+}
+const listaSuplentes = (cands, vacio) => (cands.length ? `<div class="cambio-cands" role="radiogroup" aria-label="Suplente">${cands.map(p => `
+    <label class="cambio-cand"><input type="radio" name="suplente" value="${p.id}">
+      <span class="info"><b>${esc(p.nombre)}</b><small>${p.veces ? `Sirve ${p.veces} ${p.veces === 1 ? 'día' : 'días'} este mes` : 'No sirve este mes'}</small></span></label>`).join('')}</div>` : `<p class="ayuda">${vacio}</p>`);
+
+/** Pedir el cambio: puesto (si tengo varios), suplente y motivo. */
+async function modalReasignar(ids) {
+  if (st.faltaV25) return toast(esAdmin() ? 'Ejecuta supabase/025_reasignar_suplente.sql en Supabase' : 'Esta opción aún no está activada', true);
+  const body = abrirModal('🔄 Reasignar', '<div class="spinner"></div>');
+  const { data, error } = await sb.from('asignaciones').select(`${SEL_ASIG()}, setlist:setlists(id, titulo, fecha)`).in('id', ids);
+  if (error || !data?.length) { cerrarModal(); return fallo(error || new Error('Ese puesto ya no es tuyo'), 'Reasignar'); }
+  const caja = document.createElement('div');
+  body.querySelector('.spinner').replaceWith(caja);
+  let motivo = '';
+  const pintar = async a => {
+    caja.innerHTML = '<div class="spinner"></div>';
+    let cands;
+    try { cands = await buscarSuplentes(a.setlist.id, a.setlist.fecha, a.rol); } catch (e) { cerrarModal(); return fallo(e, 'Reasignar'); }
+    caja.innerHTML = `<form id="fReasig">
+      <p class="ayuda" style="margin-top:0">${esc(a.setlist.titulo)} · ${esc(fmtFechaLarga(a.setlist.fecha))} · <b>${esc(rolMio(a))}</b></p>
+      ${data.length > 1 ? `<label>¿Qué puesto?</label><select name="puesto">${data.map(x => `<option value="${x.id}" ${x.id === a.id ? 'selected' : ''}>${esc(ROLES[x.rol] || x.rol)}</option>`).join('')}</select>` : ''}
+      <label>¿Quién te suple?</label>
+      ${listaSuplentes(cands, 'No hay nadie disponible para este puesto ese día.')}
+      <label class="cambio-cand"><input type="radio" name="suplente" value="" ${cands.length ? '' : 'checked'}>
+        <span class="info"><b>No encuentro suplente</b><small>Un administrador elige a la persona</small></span></label>
+      <label for="cMotivo">Motivo</label>
+      <textarea id="cMotivo" name="motivo" maxlength="300" required placeholder="Cuéntanos por qué no puedes servir ese día">${esc(motivo)}</textarea>
+      <p class="ayuda">Solo lo ven los administradores. Hasta que se apruebe, el puesto sigue siendo tuyo.</p>
+      <button class="btn prim blk">Enviar solicitud</button></form>`;
+    const f = $('#fReasig', caja);
+    if (f.puesto) f.puesto.onchange = () => { motivo = f.motivo.value; pintar(data.find(x => x.id === f.puesto.value)); };
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const el = f.querySelector('[name=suplente]:checked');
+      if (!el) return toast('Elige quién te suple', true);
+      if (f.motivo.value.trim().length < 3) return toast('Escribe el motivo', true);
+      await ocupado(f.querySelector('.btn.prim'), () => rpcCambio('pedir_cambio',
+        { p_asignacion: a.id, p_suplente: el.value || null, p_motivo: f.motivo.value.trim() },
+        el.value ? `Le preguntamos a ${nombreDe(el.value)} 🔄` : 'Enviado a los administradores 🔄'));
+    };
+  };
+  await pintar(data[0]);
+}
+
+/** El administrador revisa: aprueba o no, con comentario opcional. Sin suplente, elige a la persona. */
+async function modalResolverCambio(c) {
+  const body = abrirModal('🔄 Revisar cambio', '<div class="spinner"></div>');
+  let cands = [];
+  if (!c.suplente_id) {
+    try { cands = await buscarSuplentes(c.setlist.id, c.setlist.fecha, c.rol); } catch (e) { cerrarModal(); return fallo(e, 'Cambio'); }
+  }
+  const caja = document.createElement('form');
+  body.querySelector('.spinner').replaceWith(caja);
+  caja.innerHTML = `
+    <p class="ayuda" style="margin-top:0">${esc(c.setlist.titulo)} · ${esc(fmtFechaLarga(c.setlist.fecha))} · <b>${esc(rolMio(c))}</b></p>
+    <p style="margin:10px 0"><b>${esc(nombreDe(c.solicitante_id))}</b> → <b>${c.suplente_id ? `${esc(nombreDe(c.suplente_id))}</b> (ya aceptó)` : 'sin suplente</b>'}</p>
+    <div class="cambio-motivo"><small>Motivo</small>${esc(c.motivo)}</div>
+    ${c.suplente_id ? '' : `<label>¿Quién toma el puesto?</label>${listaSuplentes(cands, 'No hay nadie disponible para este puesto ese día. Puedes cambiar el equipo a mano desde el día.')}`}
+    <label for="cCom">Comentario (opcional)</label>
+    <textarea id="cCom" name="comentario" maxlength="300" placeholder="Le llega a ${esc(nombreDe(c.solicitante_id))}"></textarea>
+    <div class="fila" style="margin-top:12px"><button type="button" class="btn peligro" data-v="0">No aprobar</button>
+      <button type="button" class="btn prim" data-v="1" ${!c.suplente_id && !cands.length ? 'disabled' : ''}>Aprobar</button></div>`;
+  caja.onsubmit = e => e.preventDefault();
+  caja.querySelectorAll('[data-v]').forEach(b => (b.onclick = async () => {
+    const si = b.dataset.v === '1';
+    const elegido = caja.querySelector('[name=suplente]:checked')?.value || null;
+    if (si && !c.suplente_id && !elegido) return toast('Elige quién toma el puesto', true);
+    await ocupado(b, () => rpcCambio('resolver_cambio',
+      { p_cambio: c.id, p_aprobar: si, p_comentario: caja.comentario.value.trim() || null, p_suplente: si ? elegido : null },
+      si ? 'Cambio aprobado ✅' : 'No aprobado. Le avisamos.'));
+  }));
+}
+
+/** Eliminar la planificación de un mes: todo, o solo equipo y canciones. No se puede deshacer. */
+async function modalEliminarMes(mes) {
+  const body = abrirModal('🗑️ Eliminar mes', '<div class="spinner"></div>');
+  const [ini, fin] = rangoMes(mes);
+  const { data, error } = await sb.from('setlists').select('id, titulo, fecha, asignaciones(id), setlist_items(id)')
+    .gte('fecha', isoSinMs(ini)).lt('fecha', isoSinMs(fin)).order('fecha');
+  if (error) { cerrarModal(); return fallo(error, 'Eliminar mes'); }
+  const caja = document.createElement('form');
+  body.querySelector('.spinner').replaceWith(caja);
+  const ahora = Date.now();
+  const pasados = data.length - diasAEliminar(data, { ahora, conPasados: false }).length;
+  const nom = nombreMes(mes);
+  const clave = nom.split(' ')[0].toLowerCase();
+  caja.innerHTML = `
+    <label class="cambio-cand"><input type="radio" name="que" value="todo" checked><span class="info"><b>Todo el mes</b><small>Los días con su equipo, canciones y chat</small></span></label>
+    <label class="cambio-cand"><input type="radio" name="que" value="vaciar"><span class="info"><b>Solo equipo y canciones</b><small>Los días quedan vacíos para volver a generar</small></span></label>
+    ${pasados ? `<label class="check"><input type="checkbox" name="pasados"> Incluir ${pasados === 1 ? '1 día que ya pasó' : `${pasados} días que ya pasaron`}</label>
+      <p class="ayuda">Los días pasados sirven para proponer los próximos meses.</p>` : ''}
+    <div class="cambio-motivo" id="emRes" aria-live="polite"></div>
+    <label for="emConf">Escribe <b>${esc(clave)}</b> para confirmar</label>
+    <input id="emConf" name="conf" autocomplete="off" autocapitalize="off">
+    <button class="btn peligro blk" disabled>Eliminar</button>`;
+  const btn = caja.querySelector('button');
+  const elegidos = () => diasAEliminar(data, { ahora, conPasados: !!caja.pasados?.checked });
+  const pintar = () => {
+    const ds = elegidos(), n = k => ds.reduce((t, d) => t + d[k].length, 0), v = caja.que.value === 'vaciar';
+    $('#emRes', caja).innerHTML = ds.length
+      ? `<small>${esc(nom)}</small>${v ? `Se vacían` : `Se eliminan`} <b>${ds.length}</b> ${ds.length === 1 ? 'día' : 'días'}: <b>${n('asignaciones')}</b> puestos del equipo y <b>${n('setlist_items')}</b> canciones del repertorio. No se puede deshacer y no se avisa al equipo.`
+      : 'No hay días por eliminar.';
+    btn.textContent = v ? 'Vaciar los días' : 'Eliminar el mes';
+    btn.disabled = !ds.length || caja.conf.value.trim().toLowerCase() !== clave;
+  };
+  caja.oninput = pintar; pintar();
+  caja.onsubmit = async e => {
+    e.preventDefault();
+    if (btn.disabled) return;
+    const ids = elegidos().map(d => d.id), v = caja.que.value === 'vaciar';
+    await ocupado(btn, async () => {
+      const rs = v
+        ? [await sb.from('asignaciones').delete().in('setlist_id', ids), await sb.from('setlist_items').delete().in('setlist_id', ids)]
+        : [await sb.from('setlists').delete().in('id', ids)];
+      const er = rs.find(r => r.error);
+      if (er) return fallo(er.error, 'Eliminar mes');
+      borrarBorrador(mes);
+      cerrarModal(); toast(v ? 'Días vacíos, listos para generar' : 'Mes eliminado'); actualizarBadgeMis(); rutear();
+    });
+  };
+}
 
 /** Sugerencias para reemplazar a quien no puede: mismo instrumento, disponible y con menos participación. */
 async function modalReemplazo(s, a) {

@@ -82,7 +82,7 @@ No existen 005 ni 006. Todos se pueden volver a ejecutar sin borrar datos.
      - 🎹 Ensayo.
    - **Generar mes:** crea automáticamente los días recurrentes.
    - **Planificación:** tabla del mes por rol, con conteo de participación.
-   - **Equipo del día:** cantores (rol único **Voz**, con marca 👑 **Dirige** por día) e instrumentistas; cada uno marca ✅ Puedo / 🤔 Por confirmar / ❌ No puedo. El admin ve el resumen y envía recordatorios 🔔 (manuales o automáticos).
+   - **Equipo del día:** cantores (rol único **Voz**, con marca 👑 **Dirige** por día) e instrumentistas; cada uno marca ✅ Confirmar o 🔄 Reasignar (suplente + motivo → el suplente acepta → un admin aprueba; tabla `cambios_servicio`, 025). El admin ve el resumen y envía recordatorios 🔔 (manuales o automáticos).
    - **Chat del día:** conversación en tiempo real dentro de cada evento, con pestañas de mensajes privados 1 a 1 (＋ Privado) con el equipo del día.
    - **Publicar en el muro** y **compartir por WhatsApp.**
 4. **Modo en vivo:** un admin inicia desde el día y, al cambiar de canción, a todos les cambia la pantalla en el tono asignado. Cada uno ve arriba la nota general y la de su instrumento. Se puede pasar a modo "Libre".

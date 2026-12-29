@@ -1363,3 +1363,21 @@ body { min-height: 100svh; }
 .prop-chip { font-size: 12px; font-weight: 600; color: var(--texto-3); white-space: nowrap; }
 .prop-otros summary { cursor: pointer; color: var(--texto-2); font-size: 13px; font-weight: 600; padding: 10px 0; border-radius: 6px; }
 .prop-busca-lista { max-height: 40dvh; overflow-y: auto; border: 1px solid var(--linea); border-radius: 10px; margin-top: 8px; }
+
+/* ---------- Reasignar con suplente ---------- */
+.cambio-t { font-weight: 800; margin-bottom: 4px; }
+.cambio-fila { padding: 10px 0; border-top: 1px solid var(--linea); }
+.cambio-t + .cambio-fila { border-top: 0; }
+.cambio-fila .info b, .cambio-cand .info b { display: block; font-size: 14px; }
+.cambio-fila .info small, .cambio-cand .info small { display: block; color: var(--texto-2); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.cambio-fila .fila { margin-top: 8px; }
+.cambio-curso { flex: 1 1 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--texto-2); }
+.conf-fila { flex-wrap: wrap; }
+.conf-fila .info { flex-basis: 100%; }
+.conf-fila .btn { flex: 1; }
+.cambio-nota { margin: 0 0 8px; font-size: 13px; color: var(--acento-2); overflow-wrap: anywhere; }
+.cambio-cands { max-height: 38dvh; overflow-y: auto; }
+label.cambio-cand { display: flex; align-items: center; gap: 12px; min-height: 44px; margin: 0; padding: 8px 0; border-top: 1px solid var(--linea); cursor: pointer; color: var(--texto); }
+.cambio-cand input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--acento); }
+.cambio-motivo { margin: 12px 0; padding: 10px 12px; border-radius: 12px; background: var(--suave); font-size: 14px; white-space: pre-line; overflow-wrap: anywhere; }
+.cambio-motivo small { display: block; color: var(--texto-3); }

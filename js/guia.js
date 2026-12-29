@@ -201,6 +201,27 @@ export const GUIA = [
     ],
   },
   {
+    modulo: 'alabanza', id: 'reasignar', ico: '🔄', titulo: 'Confirmar o reasignar', ir: '#/mis',
+    intro: 'Responde a los días que te tocan. Si no puedes, eliges a tu suplente y un administrador lo aprueba.',
+    items: [
+      { b: '✅ Confirmar', d: 'Avisa que vas a servir ese día. Con "Cambiar" puedes reasignar después.' },
+      { b: '🔄 Reasignar', d: 'Elige quién te suple y escribe el motivo. Salen personas de ese puesto que están libres ese día; primero las que menos sirven. El motivo solo lo leen los administradores.' },
+      { b: 'No encuentro suplente', d: 'Envía la solicitud sin nombre para que un administrador elija a la persona.' },
+      { b: 'Cancelar', d: 'Retira tu solicitud mientras no se haya aprobado. El puesto sigue siendo tuyo.' },
+      { b: 'Acepto / No acepto', d: 'Cuando alguien te pide que lo suplas. Si aceptas, falta que un administrador lo apruebe.' },
+      { b: 'Revisar', d: 'Muestra el motivo para aprobar el cambio o no, con un comentario. Al aprobar, el suplente toma el puesto y las canciones.', para: ['admin'] },
+    ],
+  },
+  {
+    modulo: 'alabanza', id: 'eliminar-mes', ico: '🗑️', titulo: 'Eliminar mes', ir: '#/agenda', para: ['admin'],
+    intro: 'Borra la planificación de un mes que ya se generó. No se puede deshacer y no se avisa al equipo.',
+    items: [
+      { b: 'Todo el mes', d: 'Elimina los días con su equipo, canciones y chat.' },
+      { b: 'Solo equipo y canciones', d: 'Deja los días vacíos para volver a generar la propuesta.' },
+      { b: 'Incluir días que ya pasaron', d: 'Viene sin marcar porque esos días sirven para proponer los próximos meses.' },
+    ],
+  },
+  {
     modulo: 'todos', id: 'perfil', ico: '👤', titulo: 'Mi perfil', ir: '#/perfil',
     intro: 'Tus datos y ajustes. Se abre con tu foto o tus iniciales arriba.',
     items: [

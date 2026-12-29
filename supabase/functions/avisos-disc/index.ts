@@ -211,6 +211,15 @@ async function racha() {
   return enviar(ids, 'd_racha', { title: '🔥 No pierdas tu racha', body: 'Todavía tienes tiempo para el devocional de hoy.', url: '#/d/devocional', tag: 'racha-' + hoy }, `disc-racha-${hoy}`);
 }
 
+// Reasignar con suplente (025): a quien le toca responder, aprobar o enterarse
+async function cambioServicio(b: { para?: string[]; titulo: string; texto: string; setlist_id: string }) {
+  const ids = [...new Set((b.para ?? []).filter(Boolean))];
+  if (!ids.length) return 0;
+  const { data: perfs } = await sb.from('profiles').select('id, notif').eq('estado', 'aprobado').in('id', ids);
+  const quienes = (perfs ?? []).filter((p: any) => (p.notif ?? {}).asignacion ?? true).map((p: any) => p.id as string);
+  return enviarA(quienes, { title: b.titulo, body: corto(b.texto, 160), url: '#/dia/' + b.setlist_id, tag: 'cambio-' + b.setlist_id });
+}
+
 // Aviso único por persona al confirmar la propuesta del mes de Alabanza
 async function mesAlabanza(mes: string, conteos: Record<string, number>) {
   const ids = Object.keys(conteos ?? {});
@@ -258,6 +267,7 @@ Deno.serve(async (req) => {
       case 'devocional': n = await devocionalDeHoy(); break;
       case 'racha': n = await racha(); break;
       case 'mes_alabanza': n = await mesAlabanza(b.mes, b.conteos ?? {}); break;
+      case 'cambio_servicio': n = await cambioServicio(b); break;
       default: return new Response('Tipo desconocido', { status: 400 });
     }
     return Response.json({ enviados: n });

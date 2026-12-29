@@ -14,6 +14,33 @@
 // =====================================================================
 export const NOVEDADES = [
   {
+    id: '2026-12-29-reasignar',
+    fecha: '2026-12-29',
+    modulo: 'alabanza',
+    titulo: 'Confirma o reasigna tu día',
+    resumen: 'Si no puedes servir, ahora eliges tú quién te suple y un administrador lo aprueba.',
+    pasos: [
+      { t: 'Confirma', d: 'En Mis días toca ✅ Confirmar si vas a servir.' },
+      { t: 'O reasigna', d: 'Toca 🔄 Reasignar, elige a tu suplente y escribe el motivo. Solo los administradores lo leen.' },
+      { t: 'Tu suplente responde', d: 'Le llega un aviso para aceptar o no. Si no acepta, te avisamos para que elijas a otra persona.' },
+      { t: 'Se aprueba', d: 'Un administrador lo revisa. Hasta entonces el puesto sigue siendo tuyo.' },
+    ],
+    ir: '#/mis', irTxt: 'Ir a Mis días',
+  },
+  {
+    id: '2026-12-29-eliminar-mes',
+    fecha: '2026-12-29',
+    modulo: 'alabanza',
+    para: 'admin',
+    titulo: 'Aprueba cambios y elimina un mes',
+    resumen: 'Revisa los cambios que pide el equipo y borra la planificación de un mes completo.',
+    pasos: [
+      { t: 'Cambios por aprobar', d: 'Salen en el Muro, la Agenda, Mis días y en el día. Toca "Revisar" para ver el motivo y aprobar o no.' },
+      { t: 'Eliminar mes', d: 'En Agenda toca 🗑️ Eliminar mes. Puedes borrar todo o dejar los días vacíos para volver a generar. No se puede deshacer.' },
+    ],
+    ir: '#/agenda', irTxt: 'Ir a la agenda',
+  },
+  {
     id: '2026-12-12-propuesta-mes',
     fecha: '2026-12-12',
     modulo: 'alabanza',

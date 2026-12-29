@@ -1,0 +1,36 @@
+process.env.TZ = 'America/Panama';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const src = readFileSync(fileURLToPath(new URL('../js/app.js', import.meta.url)), 'utf8');
+const ini = src.indexOf('// >>> SUPLENTES (funciones puras)');
+const fin = src.indexOf('// <<< SUPLENTES');
+assert.ok(ini >= 0 && fin > ini, 'marcadores SUPLENTES no encontrados en js/app.js');
+const { candidatosSuplente, diasAEliminar } = new Function(src.slice(ini, fin) + '\nreturn { candidatosSuplente, diasAEliminar };')();
+
+const perfiles = [
+  { id: 'a', nombre: 'Ana', instrumento: 'voz' }, { id: 'b', nombre: 'Beto', instrumento: 'voz' },
+  { id: 'c', nombre: 'Carla', instrumento: 'piano' }, { id: 'd', nombre: 'Dani', instrumento: 'bajo' },
+];
+const base = { perfiles, rol: 'voz', enElDia: new Set(), sirvieron: new Set(), noDisp: new Set(), veces: new Map() };
+const ids = o => candidatosSuplente({ ...base, ...o }).map(p => p.id);
+
+test('solo quienes tienen ese puesto en el perfil o ya sirvieron en él', () => {
+  assert.deepEqual(ids({}), ['a', 'b']);
+  assert.deepEqual(ids({ sirvieron: new Set(['c']) }), ['a', 'b', 'c']);
+});
+test('no salen quienes ya sirven ese día ni quienes no están disponibles', () => {
+  assert.deepEqual(ids({ enElDia: new Set(['a']) }), ['b']);
+  assert.deepEqual(ids({ noDisp: new Set(['b']) }), ['a']);
+});
+test('primero los que menos sirven ese mes', () => {
+  assert.deepEqual(ids({ veces: new Map([['a', 3], ['b', 1]]) }), ['b', 'a']);
+});
+test('eliminar mes no toca los días pasados salvo que se pida', () => {
+  const dias = [{ id: 1, fecha: '2026-12-06T15:30:00Z' }, { id: 2, fecha: '2026-12-30T01:00:00Z' }];
+  const ahora = Date.parse('2026-12-29T12:00:00Z');
+  assert.deepEqual(diasAEliminar(dias, { ahora, conPasados: false }).map(d => d.id), [2]);
+  assert.equal(diasAEliminar(dias, { ahora, conPasados: true }).length, 2);
+});
