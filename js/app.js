@@ -35,6 +35,7 @@ const st = {
   seguirVivo: true,     // seguir al líder en modo en vivo
   faltaV7: false,       // true si falta ejecutar 007_menciones_push.sql
   faltaV24: false,      // true si falta ejecutar 024_propuesta_mes.sql
+  faltaV26: false,      // true si falta ejecutar 026_voces_repertorio.sql
   faltaV25: false,      // true si falta ejecutar 025_reasignar_suplente.sql
   cambios: [],          // solicitudes de cambio que me tocan (mis_cambios de 025)
   menNoLeidas: 0,       // menciones sin leer
@@ -3989,6 +3990,10 @@ async function vistaDia(ctx) {
     st.faltaV2 ? Promise.resolve({ data: null }) : sb.from('en_vivo').select('*').eq('setlist_id', ctx.id).maybeSingle(),
     cargarCambios(),
   ]);
+  const [rval, rpet] = await Promise.all([
+    conCache('validado:' + ctx.id, sb.from('repertorio_validado').select('perfil_id').eq('setlist_id', ctx.id)),
+    conCache('peticiones:' + ctx.id, sb.from('peticiones_cancion').select('*').eq('setlist_id', ctx.id).order('created_at')),
+  ]);
   if (!ctx.vigente()) return;
   if (rs.error || ri.error) return fallo(rs.error || ri.error, 'Día');
   const s = rs.data;
@@ -4000,6 +4005,11 @@ async function vistaDia(ctx) {
   const iniBackup = st.faltaV24 ? -1 : items.findIndex(x => x.backup);
   const vivo = rv.data?.activo ? rv.data : null;
   const t = tipoDe(s);
+  st.faltaV26 = !!rval.error && !esErrorRed(rval.error);
+  const validado = new Set((rval.data || []).map(v => v.perfil_id));
+  const peticiones = rpet.data || [];
+  const cambioMias = !st.faltaV26 && !rval.error && puedeCambiarMias({ mios: misRoles(s), dia: claveDia(new Date(s.fecha)), hoy: claveDia(new Date()) });
+  const esMia = it => cambioMias && it.cantante_id === st.uid;
   const mios = misRoles(s);
   const estadoMio = mios.every(a => a.estado === mios[0]?.estado) ? mios[0]?.estado : '';
   const personas = est => new Set(s.asignaciones.filter(a => a.estado === est).map(a => a.perfil_id)).size;
@@ -4049,6 +4059,7 @@ async function vistaDia(ctx) {
       </span>
     </div>
     ${esAdmin() && items.length > 1 ? '<p class="ayuda" style="margin:-4px 0 8px">Arrastra ⠿ para cambiar el orden.</p>' : ''}
+    ${st.faltaV26 ? '' : tarjetaValidar(s, items, validado, cambioMias) + tarjetaPeticiones(peticiones)}
     <div class="lista" id="listaRep">
       ${items.map((it, i) => `${i === iniBackup ? '<div class="seccion-t">🔁 Backup</div>' : ''}
       <div class="item set-item ${vivo && vivo.indice === i ? 'en-vivo' : ''}" data-acc="abrir" data-i="${i}" data-id="${it.id}">
@@ -4059,7 +4070,7 @@ async function vistaDia(ctx) {
         ${esAdmin() ? `<div class="acc-item">
           <button data-acc="item" data-i="${i}" aria-label="Editar">✏️</button>
           <button data-acc="quitar" data-i="${i}" aria-label="Quitar del día">🗑️</button>
-        </div>` : ''}
+        </div>` : esMia(it) ? `<button class="btn sm" data-acc="cambiar-mia" data-i="${i}">Cambiar</button>` : ''}
       </div>`).join('') || `<div class="vacio"><span class="grande">🎶</span>Todavía no hay canciones asignadas.</div>`}
     </div>
     ${esAdmin() ? `<button class="btn prim blk" data-acc="agregar">+ Agregar canción</button>` : ''}
@@ -4120,6 +4131,22 @@ async function vistaDia(ctx) {
       if (acc === 'drag') return;
       if (await accCambio(el)) return;
       if (acc === 'historial-rep') return modalHistorialRep(s);
+      if (acc === 'cambiar-mia') return modalCambiarMia(s, items, it);
+      if (acc === 'pet-nueva') return modalPedirCancion(s, items.filter(esMia));
+      if (acc === 'pet-revisar') return modalResolverPeticion(peticiones.find(p => p.id === el.dataset.id));
+      if (acc === 'pet-cancelar') {
+        if (!confirm('¿Retirar la petición?')) return;
+        const { error } = await sb.rpc('cancelar_peticion', { p_id: el.dataset.id });
+        if (error) throw error;
+        toast('Petición retirada'); return rutear();
+      }
+      if (acc === 'validar-rep') {
+        return await ocupado(el, async () => {
+          const { error } = await sb.rpc('validar_repertorio', { p_setlist: s.id });
+          if (error) throw error;
+          toast('Repertorio validado ✅'); rutear();
+        });
+      }
       if (acc === 'abrir') irCancion(i, !!vivo);
       else if (acc === 'quitar') {
         if (!confirm(`¿Quitar "${it.cancion.titulo}" del repertorio de este día?\n(La canción sigue en el módulo Canciones.)`)) return;
@@ -4237,6 +4264,16 @@ async function vistaMis(ctx) {
     if (!rb.error) bpm = new Map((rb.data || []).filter(c => c.bpm).map(c => [c.id, c.bpm]));
   }
 
+  // Días donde me falta validar mis canciones
+  const hoyK = claveDia(new Date());
+  const porValidar = new Set(proximos.filter(d => d.items.some(i => i.cantante_id === st.uid)
+    && puedeCambiarMias({ mios: d.mios, dia: claveDia(new Date(d.s.fecha)), hoy: hoyK })).map(d => d.s.id));
+  if (porValidar.size) {
+    const rv = await conCache('mis-validados', sb.from('repertorio_validado').select('setlist_id').eq('perfil_id', st.uid));
+    if (!ctx.vigente()) return;
+    if (rv.error) porValidar.clear(); else rv.data.forEach(v => porValidar.delete(v.setlist_id));
+  }
+
   const porResponder = proximos.filter(d => d.mios.some(a => a.estado === 'pendiente' && !cambioActivo(a.id))).length;
   const tarjeta = d => {
     const { s, mios, items } = d;
@@ -4256,7 +4293,7 @@ async function vistaMis(ctx) {
           ${s.lugar ? `<small>📍 ${esc(s.lugar)}</small>` : ''}</div>
         ${falta ? `<span class="tag ${falta === 'Hoy' || falta === 'Mañana' ? 'warn' : ''}">${falta}</span>` : ''}
       </div>
-      <div class="mis-rol">Te toca: ${mios.map(a => `<b>${esc(rolMio(a))}</b>`).join(' + ')}${misCanciones ? ` · cantas ${misCanciones} canción${misCanciones > 1 ? 'es' : ''}` : ''}</div>
+      <div class="mis-rol">Te toca: ${mios.map(a => `<b>${esc(rolMio(a))}</b>`).join(' + ')}${misCanciones ? ` · cantas ${misCanciones} ${misCanciones > 1 ? 'canciones' : 'canción'}` : ''}</div>
       ${respondido ? `<div class="mis-conf-ok ${estado}">${estado === 'confirmado' ? '✅ Confirmaste' : '❌ Avisaste que no puedes'}
           <button class="btn-link" data-acc="cambiar-conf">Cambiar</button></div>` : ''}
       ${notaCambio(mios)}<div class="fila mis-conf"${respondido ? ' hidden' : ''}>${botonesEstado('conf-mis', mios.map(a => a.id), estado)}</div>
@@ -4271,6 +4308,7 @@ async function vistaMis(ctx) {
             <span class="tono-pill">${esc(tonoTxt(it.tono || it.cancion.tono_original))}</span>
           </a>`).join('') : '<p class="ayuda">Todavía no hay canciones para este día.</p>'}
       </div>
+      ${porValidar.has(s.id) ? `<a class="btn blk" href="#/dia/${s.id}">🎵 Validar o cambiar mis canciones</a>` : ''}
       <div class="fila">
         ${items.length ? `<a class="btn prim" href="${linkPreparar(s, items[0], 0)}">▶ Preparar</a>` : ''}
         <a class="btn" href="#/dia/${s.id}">Ver día y chat</a>
@@ -4329,6 +4367,20 @@ function candidatosSuplente({ perfiles, rol, enElDia, sirvieron, noDisp, veces }
 function diasAEliminar(dias, { ahora, conPasados }) {
   return dias.filter(d => conPasados || new Date(d.fecha).getTime() >= ahora);
 }
+/** Primero quienes tienen un día para intercambiar; dentro de cada grupo se respeta el orden (los que menos sirven). */
+function conIntercambio(cands, opciones) {
+  const dias = id => opciones.filter(o => o.perfil_id === id);
+  return cands.map(p => ({ ...p, dias: dias(p.id) })).sort((a, b) => !!b.dias.length - !!a.dias.length);
+}
+/** ¿Puede esta voz cambiar sus canciones? Hasta el día anterior al servicio (claves 'aaaa-mm-dd'). */
+function puedeCambiarMias({ mios, dia, hoy }) {
+  return mios.some(a => a.rol === 'voz' && a.estado !== 'rechazado') && hoy < dia;
+}
+/** Enlace de YouTube en su forma corta, aunque venga con texto alrededor. Null si no hay uno. */
+function enlaceYoutube(txt) {
+  const m = /(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:[^\s#]*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})(?![\w-])/.exec(txt || '');
+  return m ? `https://youtu.be/${m[1]}` : null;
+}
 // <<< SUPLENTES
 const ACC_CAMBIO = ['reasignar', 'cambio-cancelar', 'cambio-acepto', 'cambio-no', 'cambio-revisar'];
 const paraMiSuplencia = c => c.estado === 'suplente' && c.suplente_id === st.uid;
@@ -4339,6 +4391,11 @@ async function cargarCambios() {
   if (error) { if (error.code === 'PGRST202') st.faltaV25 = true; st.cambios = []; return; }
   st.faltaV25 = false;
   st.cambios = data || [];
+  if (!esAdmin()) return;
+  // Canciones nuevas por aprobar (026). Si falta el script, no se muestra nada.
+  const r = await conCache('peticiones', sb.from('peticiones_cancion').select('id, titulo, autor_id, setlist:setlists!inner(id, titulo, fecha)')
+    .eq('estado', 'pendiente').gte('setlist.fecha', isoSinMs(new Date(Date.now() - 12 * 3600e3))).order('created_at'));
+  st.peticiones = r.data || [];
 }
 
 /** Tarjetas "te piden suplir" y "cambios por aprobar". Con setlistId, solo las de ese día (y las que esperan al suplente). */
@@ -4346,15 +4403,21 @@ function tarjetaCambios(setlistId = null) {
   const cs = st.cambios.filter(c => !setlistId || c.setlist.id === setlistId);
   const dia = c => `<small>${esc(tipoDe(c.setlist).emoji)} ${esc(c.setlist.titulo)} · ${fmtCorta(c.setlist.fecha)} · ${fmtHora(c.setlist.fecha)}</small>`;
   const puesto = c => `${esc(ROLES[c.rol] || c.rol)}${c.dirige ? ' · 👑 Dirige' : ''}`;
+  const vuelta = (c, txt) => (c.vuelta ? `<small>↔️ A cambio, ${esc(txt)}: ${fmtCorta(c.vuelta.setlist.fecha)} · ${puesto(c.vuelta)}</small>` : '');
   const mias = cs.filter(paraMiSuplencia);
   const porAprobar = esAdmin() ? cs.filter(c => c.estado === 'admin') : [];
   const esperando = esAdmin() && setlistId ? cs.filter(c => c.estado === 'suplente' && !paraMiSuplencia(c) && c.solicitante_id !== st.uid) : [];
-  return (mias.length ? `<div class="card confirmar"><div class="cambio-t">🙏 Te piden suplir</div>${mias.map(c => `
-      <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → tú · ${puesto(c)}</b>${dia(c)}</div>
+  // En el día salen con su botón Revisar (tarjetaPeticiones); aquí, un enlace a ese día
+  const nuevas = esAdmin() && !setlistId ? st.peticiones || [] : [];
+  return (nuevas.length ? `<div class="card confirmar"><div class="cambio-t">🎵 Canciones nuevas por aprobar</div>${nuevas.map(p => `
+      <div class="cambio-fila"><div class="info"><b>${esc(p.titulo)}</b><small>La pide ${esc(nombreDe(p.autor_id))} · ${esc(p.setlist.titulo)} · ${fmtCorta(p.setlist.fecha)}</small></div>
+        <div class="fila"><a class="btn sm prim" href="#/dia/${p.setlist.id}">Revisar</a></div></div>`).join('')}</div>` : '')
+    + (mias.length ? `<div class="card confirmar"><div class="cambio-t">🙏 Te piden suplir</div>${mias.map(c => `
+      <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → tú · ${puesto(c)}</b>${dia(c)}${vuelta(c, `${nombreDe(c.solicitante_id)} toma tu día`)}</div>
         <div class="fila"><button class="btn sm prim" data-acc="cambio-acepto" data-id="${c.id}">Acepto</button>
         <button class="btn sm" data-acc="cambio-no" data-id="${c.id}">No acepto</button></div></div>`).join('')}</div>` : '')
     + (porAprobar.length || esperando.length ? `<div class="card confirmar"><div class="cambio-t">🔄 Cambios por aprobar</div>${porAprobar.map(c => `
-      <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → ${c.suplente_id ? esc(nombreDe(c.suplente_id)) : 'sin suplente'} · ${puesto(c)}</b>${dia(c)}
+      <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → ${c.suplente_id ? esc(nombreDe(c.suplente_id)) : 'sin suplente'} · ${puesto(c)}</b>${dia(c)}${vuelta(c, `${nombreDe(c.solicitante_id)} toma`)}
         <small>Motivo: ${esc(c.motivo)}</small></div>
         <div class="fila"><button class="btn sm prim" data-acc="cambio-revisar" data-id="${c.id}">Revisar</button></div></div>`).join('')}${esperando.map(c => `
       <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → ${esc(nombreDe(c.suplente_id))} · ${puesto(c)}</b><small>Falta que ${esc(nombreDe(c.suplente_id))} acepte · Motivo: ${esc(c.motivo)}</small></div></div>`).join('')}</div>` : '');
@@ -4414,9 +4477,10 @@ async function buscarSuplentes(setlistId, fecha, rol) {
     veces: new Map([...dias].map(([id, d]) => [id, d.size])),
   });
 }
+const txtVeces = p => (p.veces ? `Sirve ${p.veces} ${p.veces === 1 ? 'día' : 'días'} este mes` : 'No sirve este mes');
 const listaSuplentes = (cands, vacio) => (cands.length ? `<div class="cambio-cands" role="radiogroup" aria-label="Suplente">${cands.map(p => `
     <label class="cambio-cand"><input type="radio" name="suplente" value="${p.id}">
-      <span class="info"><b>${esc(p.nombre)}</b><small>${p.veces ? `Sirve ${p.veces} ${p.veces === 1 ? 'día' : 'días'} este mes` : 'No sirve este mes'}</small></span></label>`).join('')}</div>` : `<p class="ayuda">${vacio}</p>`);
+      <span class="info"><b>${esc(p.nombre)}</b><small>${txtVeces(p)}${p.dias ? (p.dias.length ? ` · ${p.dias.length} para intercambiar` : ' · sin intercambio') : ''}</small></span></label>`).join('')}</div>` : `<p class="ayuda">${vacio}</p>`);
 
 /** Pedir el cambio: puesto (si tengo varios), suplente y motivo. */
 async function modalReasignar(ids) {
@@ -4430,27 +4494,46 @@ async function modalReasignar(ids) {
   const pintar = async a => {
     caja.innerHTML = '<div class="spinner"></div>';
     let cands;
-    try { cands = await buscarSuplentes(a.setlist.id, a.setlist.fecha, a.rol); } catch (e) { cerrarModal(); return fallo(e, 'Reasignar'); }
+    let hayV27 = true;
+    try {
+      const [c, o] = await Promise.all([buscarSuplentes(a.setlist.id, a.setlist.fecha, a.rol), sb.rpc('opciones_cambio', { p_asignacion: a.id })]);
+      hayV27 = o.error?.code !== 'PGRST202';
+      if (o.error && hayV27) throw o.error;
+      cands = hayV27 ? conIntercambio(c, o.data || []) : c;
+    } catch (e) { cerrarModal(); return fallo(e, 'Reasignar'); }
     caja.innerHTML = `<form id="fReasig">
       <p class="ayuda" style="margin-top:0">${esc(a.setlist.titulo)} · ${esc(fmtFechaLarga(a.setlist.fecha))} · <b>${esc(rolMio(a))}</b></p>
       ${data.length > 1 ? `<label>¿Qué puesto?</label><select name="puesto">${data.map(x => `<option value="${x.id}" ${x.id === a.id ? 'selected' : ''}>${esc(ROLES[x.rol] || x.rol)}</option>`).join('')}</select>` : ''}
-      <label>¿Quién te suple?</label>
+      <label>${hayV27 ? '¿Con quién cambias?' : '¿Quién te suple?'}</label>
       ${listaSuplentes(cands, 'No hay nadie disponible para este puesto ese día.')}
       <label class="cambio-cand"><input type="radio" name="suplente" value="" ${cands.length ? '' : 'checked'}>
         <span class="info"><b>No encuentro suplente</b><small>Un administrador elige a la persona</small></span></label>
+      <div id="cVuelta"></div>
       <label for="cMotivo">Motivo</label>
       <textarea id="cMotivo" name="motivo" maxlength="300" required placeholder="Cuéntanos por qué no puedes servir ese día">${esc(motivo)}</textarea>
       <p class="ayuda">Solo lo ven los administradores. Hasta que se apruebe, el puesto sigue siendo tuyo.</p>
       <button class="btn prim blk">Enviar solicitud</button></form>`;
     const f = $('#fReasig', caja);
+    // Reasignar es un intercambio: se toma uno de los días de esa persona
+    const pintarVuelta = () => {
+      const id = f.querySelector('[name=suplente]:checked')?.value, p = cands.find(x => x.id === id);
+      $('#cVuelta', f).innerHTML = !hayV27 || !p ? '' : p.dias.length
+        ? `<label>¿Qué día de ${esc(p.nombre)} tomas tú?</label><div role="radiogroup" aria-label="Día que tomas">${p.dias.map(d => `
+          <label class="cambio-cand"><input type="radio" name="vuelta" value="${d.id}" ${p.dias.length === 1 ? 'checked' : ''}>
+            <span class="info"><b class="cambio-dia">${esc(fmtFechaLarga(d.fecha))}</b><small>${esc(d.titulo)} · ${esc(rolMio(d))}</small></span></label>`).join('')}</div>`
+        : `<p class="ayuda">${esc(p.nombre)} no tiene un día que puedas tomar. Te suple sin intercambio.</p>`;
+    };
+    f.querySelectorAll('[name=suplente]').forEach(x => (x.onchange = pintarVuelta));
     if (f.puesto) f.puesto.onchange = () => { motivo = f.motivo.value; pintar(data.find(x => x.id === f.puesto.value)); };
     f.onsubmit = async e => {
       e.preventDefault();
       const el = f.querySelector('[name=suplente]:checked');
       if (!el) return toast('Elige quién te suple', true);
+      const vuelta = f.querySelector('[name=vuelta]:checked')?.value;
+      if (f.querySelector('[name=vuelta]') && !vuelta) return toast('Elige qué día tomas tú', true);
       if (f.motivo.value.trim().length < 3) return toast('Escribe el motivo', true);
       await ocupado(f.querySelector('.btn.prim'), () => rpcCambio('pedir_cambio',
-        { p_asignacion: a.id, p_suplente: el.value || null, p_motivo: f.motivo.value.trim() },
+        { p_asignacion: a.id, p_suplente: el.value || null, p_motivo: f.motivo.value.trim(), ...(vuelta ? { p_vuelta: vuelta } : {}) },
         el.value ? `Le preguntamos a ${nombreDe(el.value)} 🔄` : 'Enviado a los administradores 🔄'));
     };
   };
@@ -4469,6 +4552,7 @@ async function modalResolverCambio(c) {
   caja.innerHTML = `
     <p class="ayuda" style="margin-top:0">${esc(c.setlist.titulo)} · ${esc(fmtFechaLarga(c.setlist.fecha))} · <b>${esc(rolMio(c))}</b></p>
     <p style="margin:10px 0"><b>${esc(nombreDe(c.solicitante_id))}</b> → <b>${c.suplente_id ? `${esc(nombreDe(c.suplente_id))}</b> (ya aceptó)` : 'sin suplente</b>'}</p>
+    ${c.vuelta ? `<p class="ayuda">↔️ A cambio, ${esc(nombreDe(c.solicitante_id))} toma: <b>${esc(fmtFechaLarga(c.vuelta.setlist.fecha))}</b> · ${esc(rolMio(c.vuelta))}. Al aprobar se cambian los dos días, con sus canciones.</p>` : ''}
     <div class="cambio-motivo"><small>Motivo</small>${esc(c.motivo)}</div>
     ${c.suplente_id ? '' : `<label>¿Quién toma el puesto?</label>${listaSuplentes(cands, 'No hay nadie disponible para este puesto ese día. Puedes cambiar el equipo a mano desde el día.')}`}
     <label for="cCom">Comentario (opcional)</label>
@@ -4949,6 +5033,142 @@ function modalPublicarDia(s) {
       cerrarModal(); toast('Publicado en el muro'); location.hash = '#/muro';
     });
   };
+}
+
+// ---------------------------------------------------------------------
+// Las voces validan y cambian SUS canciones, y piden canciones nuevas (026)
+// ---------------------------------------------------------------------
+/** Quién ya validó y, para la voz del día, su botón. */
+function tarjetaValidar(s, items, validado, puedo) {
+  const voces = [...new Set((s.asignaciones || []).filter(a => a.rol === 'voz' && a.estado !== 'rechazado').map(a => a.perfil_id))]
+    .filter(id => items.some(i => i.cantante_id === id));
+  if (!voces.length) return '';
+  const yo = puedo && voces.includes(st.uid);
+  return `<div class="card validar-rep"><div class="validar-quien">${voces.map(id =>
+    `<span>${validado.has(id) ? '✅' : '⏳'} ${esc(nombreCorto(id))}<small>${validado.has(id) ? 'validó' : 'por validar'}</small></span>`).join('')}</div>
+    ${yo ? `<p class="ayuda">${validado.has(st.uid) ? 'Ya validaste tus canciones. Todavía puedes cambiarlas hasta el día anterior.' : 'Revisa las canciones que cantas tú. Puedes cambiarlas hasta el día anterior.'}</p>
+    <div class="fila">${validado.has(st.uid) ? '' : '<button class="btn prim" data-acc="validar-rep">✅ Está bien así</button>'}
+      <button class="btn" data-acc="pet-nueva">➕ Pedir canción nueva</button></div>` : ''}</div>`;
+}
+
+/** Peticiones: las mías (pendiente o no aprobada) y, para los administradores, las que faltan por revisar. */
+function tarjetaPeticiones(ps) {
+  const ultima = new Map(ps.filter(p => p.autor_id === st.uid).map(p => [p.item_id, p]));
+  const mias = [...ultima.values()].filter(p => ['pendiente', 'rechazada'].includes(p.estado));
+  const porRevisar = esAdmin() ? ps.filter(p => p.estado === 'pendiente') : [];
+  const linea = (p, extra, botones) => `<div class="cambio-fila"><div class="info"><b>${esc(p.titulo)}${p.artista ? ` · ${esc(p.artista)}` : ''}</b>${extra}</div>
+    <div class="fila"><a class="btn sm" href="${esc(p.youtube)}" target="_blank" rel="noopener">▶ YouTube</a>${botones}</div></div>`;
+  return (porRevisar.length ? `<div class="card confirmar"><div class="cambio-t">🎵 Canciones nuevas por aprobar</div>${porRevisar.map(p =>
+      linea(p, `<small>La pide ${esc(nombreDe(p.autor_id))}${p.nota ? ` · ${esc(p.nota)}` : ''}</small>`, `<button class="btn sm prim" data-acc="pet-revisar" data-id="${p.id}">Revisar</button>`)).join('')}</div>` : '')
+    + (mias.length && !esAdmin() ? `<div class="card confirmar"><div class="cambio-t">🎵 Canciones que pediste</div>${mias.map(p => (p.estado === 'pendiente'
+      ? linea(p, '<small>⏳ Un administrador la está revisando</small>', `<button class="btn sm" data-acc="pet-cancelar" data-id="${p.id}">Retirar</button>`)
+      : linea(p, `<small>No se aprobó${p.comentario ? `: “${esc(p.comentario)}”` : '.'}</small>`, ''))).join('')}</div>` : '');
+}
+
+/** Una voz cambia una canción suya: otra canción, tono o nota. Vale de una vez. */
+async function modalCambiarMia(s, items, it) {
+  const [hist, rc, rt] = await Promise.all([
+    cargarHistorial(),
+    sb.from('canciones').select(st.faltaV6 ? 'id, titulo, artista, tono_original, letra' : 'id, titulo, artista, tono_original, ritmo, letra').order('titulo'),
+    sb.from('tonos_cantante').select('cancion_id, tono').eq('cantante_id', st.uid),
+  ]);
+  if (rc.error || rt.error) return fallo(rc.error || rt.error, 'Canciones');
+  const mio = new Map(rt.data.map(t => [t.cancion_id, t.tono]));
+  const body = abrirModal('Cambiar mi canción', `<form id="fMia">
+      <label>Canción</label><div id="bcMia">${htmlBuscadorCanciones()}</div><div id="usoMia"></div>
+      <button type="button" class="btn sm" id="bPedir">➕ ¿No está? Pedir canción nueva</button>
+      <label>Tono</label><select name="tono">${opcionesTono(it.tono || '', TODOS_LOS_TONOS, 'Original')}</select>
+      <p class="ayuda" id="ayudaMia"></p>
+      <label>Nota (opcional)</label><input name="notas" maxlength="200" value="${esc(it.notas)}" placeholder="Ej: solo coro, versión corta">
+      <label class="check"><input type="checkbox" name="recordar" checked> Guardar este tono como mío</label>
+      <button class="btn prim blk" type="submit">Guardar</button></form>`);
+  const form = $('#fMia', body);
+  const enDia = new Set(items.filter(x => x.id !== it.id).map(x => x.cancion_id));
+  let antes = it.cancion_id;
+  const elegir = () => {
+    const c = rc.data.find(x => x.id === form.cancion_id.value);
+    if (c && c.id !== antes) { form.tono.value = mio.get(c.id) || c.tono_original || ''; antes = c.id; }
+    $('#ayudaMia', body).textContent = c ? `Original: ${tonoTxt(c.tono_original)}${mio.get(c.id) ? ` · Tú la cantas en ${tonoTxt(mio.get(c.id))}` : ''}` : '';
+    const h = c && hist.get(c.id);
+    $('#usoMia', body).innerHTML = h && c.id !== it.cancion_id && frescura(h) === 'reciente' ? `<div class="uso-box reciente">🕒 Se cantó hace poco: ${esc(txtUltima(h.ultima_vez).toLowerCase())}</div>` : '';
+  };
+  iniciarBuscadorCanciones($('#bcMia', body), rc.data, {
+    valor: it.cancion_id,
+    etiqueta: c => [enDia.has(c.id) ? '✔️ ya está en este día' : '', hist.has(c.id) ? txtUltima(hist.get(c.id).ultima_vez).toLowerCase() : ''].filter(Boolean).join(' · '),
+    alElegir: elegir,
+  });
+  elegir();
+  $('#bPedir', body).onclick = () => { cerrarModal(); modalPedirCancion(s, [it]); };
+  form.onsubmit = e => {
+    e.preventDefault();
+    ocupado(form.querySelector('[type=submit]'), async () => {
+      const cancion_id = form.cancion_id.value, tono = form.tono.value;
+      if (!cancion_id) return toast('Busca y elige una canción', true);
+      if (enDia.has(cancion_id)) return toast('Esa canción ya está en este día', true);
+      const { error } = await sb.rpc('voz_cambiar_item', { p_item: it.id, p: { cancion_id, tono, notas: form.notas.value.trim() } });
+      if (error) return fallo(error, 'Repertorio');
+      if (form.recordar.checked && tono) {
+        const { error: e2 } = await sb.from('tonos_cantante').upsert({ cancion_id, cantante_id: st.uid, tono }, { onConflict: 'cancion_id,cantante_id' });
+        if (e2) fallo(e2, 'Tono');
+      }
+      cerrarModal(); toast('Canción cambiada'); rutear();
+    });
+  };
+}
+
+/** Pedir una canción que no está en la app, con su enlace de YouTube, en lugar de una mía. */
+function modalPedirCancion(s, mias) {
+  if (!mias.length) return toast('No tienes canciones que cambiar este día', true);
+  const body = abrirModal('➕ Pedir canción nueva', `<form id="fPet">
+      <p class="ayuda" style="margin-top:0">Un administrador la revisa. Si la aprueba, reemplaza la que elijas; mientras tanto sigue la actual.</p>
+      ${mias.length > 1 ? `<label for="pItem">¿Cuál reemplaza?</label><select id="pItem" name="item">${mias.map(i => `<option value="${i.id}">${esc(i.cancion.titulo)}</option>`).join('')}</select>`
+        : `<p class="ayuda">Reemplaza: <b>${esc(mias[0].cancion.titulo)}</b></p>`}
+      <label for="pTit">Título</label><input id="pTit" name="titulo" required minlength="2" maxlength="150">
+      <label for="pArt">Artista (opcional)</label><input id="pArt" name="artista" maxlength="120">
+      <label for="pYt">Enlace de YouTube</label><input id="pYt" name="youtube" required inputmode="url" placeholder="https://youtu.be/…">
+      <label for="pNota">Comentario (opcional)</label><textarea id="pNota" name="nota" maxlength="300" placeholder="Ej: tono, versión o por qué la propones"></textarea>
+      <button class="btn prim blk" type="submit">Enviar a los administradores</button></form>`);
+  const f = $('#fPet', body);
+  f.onsubmit = e => {
+    e.preventDefault();
+    const yt = enlaceYoutube(f.youtube.value);
+    if (!yt) { f.youtube.focus(); return toast('Pega un enlace de YouTube, por ejemplo https://youtu.be/…', true); }
+    ocupado(f.querySelector('[type=submit]'), async () => {
+      const { error } = await sb.rpc('pedir_cancion', { p_item: f.item?.value || mias[0].id, p_titulo: f.titulo.value.trim(),
+        p_artista: f.artista.value.trim() || null, p_youtube: yt, p_nota: f.nota.value.trim() || null });
+      if (error) return fallo(error, 'Petición');
+      cerrarModal(); toast('Enviada a los administradores 🎵'); rutear();
+    });
+  };
+}
+
+/** El administrador ve el video y aprueba o no. Si ya hay una con ese título, puede usarla. */
+async function modalResolverPeticion(p) {
+  if (!p) return;
+  const { data, error } = await sb.from('canciones').select('id, titulo, artista');
+  if (error) return fallo(error, 'Canciones');
+  const norm = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const iguales = data.filter(c => norm(c.titulo) === norm(p.titulo));
+  const body = abrirModal('🎵 Revisar canción nueva', `<form id="fRPet">
+      <p style="margin:0 0 4px"><b>${esc(p.titulo)}</b>${p.artista ? ` · ${esc(p.artista)}` : ''}</p>
+      <p class="ayuda">La pide ${esc(nombreDe(p.autor_id))}${p.nota ? `: “${esc(p.nota)}”` : ''}</p>
+      ${embedVideo(p.youtube)}
+      ${iguales.length ? `<label>Ya hay una con ese título</label>${iguales.map((c, i) => `<label class="cambio-cand"><input type="radio" name="usar" value="${c.id}" ${i ? '' : 'checked'}>
+        <span class="info"><b>Usar “${esc(c.titulo)}”</b><small>${esc(c.artista || 'Sin artista')}</small></span></label>`).join('')}
+        <label class="cambio-cand"><input type="radio" name="usar" value=""><span class="info"><b>Crear otra</b><small>Es una canción distinta</small></span></label>`
+        : '<p class="ayuda">Al aprobar se crea en Canciones con este video. Después agrégale la letra y los acordes.</p>'}
+      <label for="rCom">Comentario (opcional)</label><textarea id="rCom" name="comentario" maxlength="300" placeholder="Le llega a ${esc(nombreDe(p.autor_id))}"></textarea>
+      <div class="fila" style="margin-top:12px"><button type="button" class="btn peligro" data-v="0">No aprobar</button>
+        <button type="button" class="btn prim" data-v="1">Aprobar</button></div></form>`);
+  const f = $('#fRPet', body);
+  f.onsubmit = e => e.preventDefault();
+  f.querySelectorAll('[data-v]').forEach(b => (b.onclick = () => ocupado(b, async () => {
+    const si = b.dataset.v === '1';
+    const { error: er } = await sb.rpc('resolver_peticion', { p_id: p.id, p_aprobar: si, p_comentario: f.comentario.value.trim() || null,
+      p_cancion: si ? f.querySelector('[name=usar]:checked')?.value || null : null });
+    if (er) return fallo(er, 'Petición');
+    cerrarModal(); toast(si ? 'Canción aprobada ✅' : 'No aprobada. Le avisamos.'); rutear();
+  })));
 }
 
 async function modalItem(s, items, it) {

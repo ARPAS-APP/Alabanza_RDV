@@ -14,6 +14,32 @@
 // =====================================================================
 export const NOVEDADES = [
   {
+    id: '2026-12-29-validar-repertorio',
+    fecha: '2026-12-29',
+    modulo: 'alabanza',
+    titulo: 'Valida y cambia tus canciones',
+    resumen: 'Si cantas un día, ahora puedes validar tus canciones, cambiarlas o pedir una nueva.',
+    pasos: [
+      { t: 'Revisa', d: 'En Mis días toca "Validar o cambiar mis canciones".' },
+      { t: 'Valida o cambia', d: 'Toca ✅ Está bien así, o Cambiar en una canción tuya para poner otra o ajustar el tono. Puedes hasta el día anterior.' },
+      { t: '¿No está en la app?', d: 'Toca ➕ Pedir canción nueva y pega el enlace de YouTube. Un administrador la revisa.' },
+    ],
+    ir: '#/mis', irTxt: 'Ir a Mis días',
+  },
+  {
+    id: '2026-12-29-intercambio',
+    fecha: '2026-12-29',
+    modulo: 'alabanza',
+    titulo: 'Reasignar es cambiar de día',
+    resumen: 'Cuando no puedes servir, cambias tu día por uno de la persona que te cubre.',
+    pasos: [
+      { t: 'Elige con quién', d: 'Toca 🔄 Reasignar. Primero salen quienes tienen un día para intercambiar.' },
+      { t: 'Elige su día', d: 'Escoge cuál de sus días tomas tú.' },
+      { t: 'Se aprueba', d: 'La otra persona acepta y un administrador aprueba. Los dos días se cambian juntos, con sus canciones.' },
+    ],
+    ir: '#/mis', irTxt: 'Ir a Mis días',
+  },
+  {
     id: '2026-12-29-reasignar',
     fecha: '2026-12-29',
     modulo: 'alabanza',
@@ -21,7 +47,7 @@ export const NOVEDADES = [
     resumen: 'Si no puedes servir, ahora eliges tú quién te suple y un administrador lo aprueba.',
     pasos: [
       { t: 'Confirma', d: 'En Mis días toca ✅ Confirmar si vas a servir.' },
-      { t: 'O reasigna', d: 'Toca 🔄 Reasignar, elige a tu suplente y escribe el motivo. Solo los administradores lo leen.' },
+      { t: 'O reasigna', d: 'Toca 🔄 Reasignar, elige con quién cambias y escribe el motivo. Solo los administradores lo leen.' },
       { t: 'Tu suplente responde', d: 'Le llega un aviso para aceptar o no. Si no acepta, te avisamos para que elijas a otra persona.' },
       { t: 'Se aprueba', d: 'Un administrador lo revisa. Hasta entonces el puesto sigue siendo tuyo.' },
     ],
