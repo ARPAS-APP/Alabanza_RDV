@@ -2272,61 +2272,99 @@ function iniciarBuscadorCanciones(caja, canciones, { valor = '', etiqueta = () =
   return { elegir, valor: () => hid.value };
 }
 
-/** Arrastrar filas .set-item por su agarradera [data-acc="drag"]. Llama alSoltar(ids) si cambió el orden. */
+// >>> ORDENAR (funciones puras)
+/** Posición donde cae la fila i al moverla dy píxeles. filas: [{ top, alto }] de arriba a abajo. */
+function posicionAlArrastrar(filas, i, dy) {
+  const arriba = filas[i].top + dy, abajo = arriba + filas[i].alto;
+  const centro = f => f.top + f.alto / 2;
+  return i - filas.slice(0, i).filter(f => arriba < centro(f)).length + filas.slice(i + 1).filter(f => abajo > centro(f)).length;
+}
+/** Ids del repertorio por ritmo: rápidas, lentas y sin definir. Los backup siempre al final. */
+function idsPorRitmo(items, peso) {
+  return [...items].sort((a, b) => (!!a.backup - !!b.backup) || peso(a) - peso(b) || a.orden - b.orden).map(x => x.id);
+}
+// <<< ORDENAR
+
+/**
+ * Arrastrar filas .set-item por su agarradera [data-acc="drag"]. Llama alSoltar(ids) si cambió el orden.
+ * Mientras se arrastra solo se mueven con transform: si la fila cambia de sitio en la página, el celular pierde el dedo y se traba.
+ * Cada fila se mueve dentro de su grupo (canciones o backup).
+ */
 function activarArrastre(lista, alSoltar) {
   if (!lista) return;
+  let activo = false;
   lista.addEventListener('pointerdown', e => {
     const h = e.target.closest('[data-acc="drag"]');
-    if (!h || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (!h || activo || (e.pointerType === 'mouse' && e.button !== 0)) return;
     e.preventDefault();
     const fila = h.closest('.set-item');
-    const inicial = [...lista.querySelectorAll('.set-item')].map(f => f.dataset.id);
-    let y0 = e.clientY + scrollY;
-    h.setPointerCapture(e.pointerId);
+    const todas = [...lista.querySelectorAll('.set-item')];
+    const grupo = [fila];
+    for (let x = fila.previousElementSibling; x?.classList.contains('set-item'); x = x.previousElementSibling) grupo.unshift(x);
+    for (let x = fila.nextElementSibling; x?.classList.contains('set-item'); x = x.nextElementSibling) grupo.push(x);
+    if (grupo.length < 2) return;
+    activo = true;
+    const medidas = grupo.map(f => { const r = f.getBoundingClientRect(); return { top: r.top + scrollY, alto: r.height }; });
+    const nums = grupo.map(f => f.querySelector('.num')), base = todas.indexOf(grupo[0]) + 1;
+    const i = grupo.indexOf(fila), n = grupo.length - 1;
+    const paso = medidas[i].alto + (medidas[1].top - medidas[0].top - medidas[0].alto);
+    const min = medidas[0].top - medidas[i].top, max = medidas[n].top + medidas[n].alto - medidas[i].top - medidas[i].alto;
+    const y0 = e.clientY + scrollY;
+    let y = e.clientY, destino = i, cuadro = 0;
+    try { h.setPointerCapture(e.pointerId); } catch {}
     fila.classList.add('arrastrando'); lista.classList.add('ordenando');
     navigator.vibrate?.(15);
-    const centro = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
-    const mover = ev => {
-      // desplazar la pantalla si se acerca a los bordes
-      if (ev.clientY < 90) scrollBy(0, -12); else if (ev.clientY > innerHeight - 120) scrollBy(0, 12);
-      fila.style.transform = `translateY(${ev.clientY + scrollY - y0}px)`;
-      const c = centro(fila);
-      const sig = fila.nextElementSibling, ant = fila.previousElementSibling;
-      let antes = null;
-      if (sig?.classList.contains('set-item') && c > centro(sig)) { antes = fila.offsetTop; sig.after(fila); }
-      else if (ant?.classList.contains('set-item') && c < centro(ant)) { antes = fila.offsetTop; ant.before(fila); }
-      if (antes !== null) {
-        y0 += fila.offsetTop - antes;
-        fila.style.transform = `translateY(${ev.clientY + scrollY - y0}px)`;
-        lista.querySelectorAll('.set-item .num').forEach((n, k) => (n.textContent = k + 1));
-      }
+
+    const pintar = () => {
+      const dy = Math.max(min, Math.min(max, y + scrollY - y0));
+      fila.style.transform = `translateY(${dy}px)`;
+      const d = posicionAlArrastrar(medidas, i, dy);
+      if (d === destino) return;
+      destino = d;
+      grupo.forEach((f, k) => {
+        const corre = k === i ? 0 : k > i && k <= d ? -1 : k < i && k >= d ? 1 : 0;
+        if (k !== i) f.style.transform = corre ? `translateY(${corre * paso}px)` : '';
+        nums[k].textContent = base + (k === i ? d : k + corre);
+      });
     };
-    const soltar = () => {
-      h.removeEventListener('pointermove', mover);
-      h.removeEventListener('pointerup', soltar);
-      h.removeEventListener('pointercancel', soltar);
-      fila.style.transform = '';
+    // Un cuadro a la vez: sigue al dedo y desplaza la pantalla aunque el dedo esté quieto en el borde
+    const seguir = () => {
+      if (!lista.isConnected) return terminar(false);
+      if (y < 90) scrollBy(0, -9); else if (y > innerHeight - 120) scrollBy(0, 9);
+      pintar();
+      cuadro = requestAnimationFrame(seguir);
+    };
+    const mover = ev => { if (ev.pointerId === e.pointerId) y = ev.clientY; };
+    const terminar = guardar => {
+      cancelAnimationFrame(cuadro);
+      ['pointermove', 'pointerup', 'pointercancel'].forEach((t, k) => window.removeEventListener(t, [mover, soltar, cancelar][k]));
       fila.classList.remove('arrastrando'); lista.classList.remove('ordenando');
-      const ids = [...lista.querySelectorAll('.set-item')].map(f => f.dataset.id);
-      if (ids.join() !== inicial.join()) alSoltar(ids);
+      grupo.forEach((f, k) => { f.style.transform = ''; nums[k].textContent = base + k; });
+      activo = false;
+      if (!guardar || destino === i) return;
+      const ids = todas.map(f => f.dataset.id), [id] = ids.splice(base - 1 + i, 1);
+      ids.splice(base - 1 + destino, 0, id);
+      // El toque que termina el arrastre no debe abrir una canción
+      const frenar = ev => { ev.stopPropagation(); ev.preventDefault(); };
+      window.addEventListener('click', frenar, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', frenar, { capture: true }), 80);
+      alSoltar(ids);
     };
-    h.addEventListener('pointermove', mover);
-    h.addEventListener('pointerup', soltar);
-    h.addEventListener('pointercancel', soltar);
+    const soltar = ev => { if (ev.pointerId !== e.pointerId) return; y = ev.clientY; pintar(); terminar(true); };
+    const cancelar = ev => { if (ev.pointerId === e.pointerId) terminar(false); };
+    window.addEventListener('pointermove', mover);
+    window.addEventListener('pointerup', soltar);
+    window.addEventListener('pointercancel', cancelar);
+    cuadro = requestAnimationFrame(seguir);
   });
 }
 
-/** Reordena el repertorio de un día: primero rápidas, luego lentas, luego sin definir (respeta el orden dentro de cada grupo). */
-async function ordenarPorRitmo(setId) {
-  if (st.faltaV6) return false;
-  const { data, error } = await sb.from('setlist_items').select(selItems()).eq('setlist_id', setId).order('orden');
-  if (error || !data || !hayRitmo(data)) return false;
-  // Los backup siempre quedan al final; el ritmo ordena dentro de cada grupo
-  const nuevo = [...data].sort((a, b) => (!!a.backup - !!b.backup) || ORDEN_RITMO[ritmoDe(a)] - ORDEN_RITMO[ritmoDe(b)] || a.orden - b.orden);
-  const cambios = nuevo.map((it, k) => ({ it, k })).filter(({ it, k }) => it.orden !== k);
-  if (!cambios.length) return false;
-  await Promise.all(cambios.map(({ it, k }) => sb.from('setlist_items').update({ orden: k }).eq('id', it.id)));
-  return true;
+/** Guarda el orden de un día en una sola operación (028). Sin ese script, canción por canción como antes. */
+async function guardarOrdenDia(setId, ids) {
+  const { error } = await sb.rpc('ordenar_repertorio', { p_setlist: setId, p_ids: ids });
+  if (error?.code !== 'PGRST202') return error;
+  const rs = await Promise.all(ids.map((id, k) => sb.from('setlist_items').update({ orden: k }).eq('id', id).neq('orden', k)));
+  return rs.find(r => r.error)?.error || null;
 }
 const pad = n => String(n).padStart(2, '0');
 const claveDia = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -4096,27 +4134,54 @@ async function vistaDia(ctx) {
   // Si alguien inicia/termina el en vivo, refrescar
   if (!st.faltaV2) {
     const canal = sb.channel('dia-' + s.id)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'en_vivo', filter: `setlist_id=eq.${s.id}` }, () => ctx.vigente() && rutear())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'en_vivo', filter: `setlist_id=eq.${s.id}` }, p => {
+        // Si es el mismo estado que ya se ve (por ejemplo, tras ordenar), no hace falta recargar
+        if (ctx.vigente() && !(vivo && p.new?.activo && p.new.indice === vivo.indice)) rutear();
+      })
       .subscribe();
     st.limpiar.push(() => sb.removeChannel(canal));
   }
 
   if (!st.faltaV2 && !st.faltaV4) iniciarChat(s, ctx);
 
-  if (esAdmin() && items.length > 1) {
-    activarArrastre($('#listaRep'), async ids => {
-      const cambios = ids.map((id, k) => ({ id, k })).filter(({ id, k }) => items.find(x => x.id === id).orden !== k);
-      const res = await Promise.all(cambios.map(({ id, k }) => sb.from('setlist_items').update({ orden: k }).eq('id', id)));
-      const er = res.find(r => r.error);
-      if (er) fallo(er.error, 'Orden'); else toast('Orden guardado');
-      // Si hay un en vivo activo, que siga en la misma canción aunque cambie su posición
-      if (!er && vivo) {
-        const nuevo = ids.indexOf(items[vivo.indice]?.id);
-        if (nuevo >= 0 && nuevo !== vivo.indice) await sb.from('en_vivo').update({ indice: nuevo }).eq('setlist_id', s.id);
-      }
-      if (ctx.vigente()) rutear();
+  // Cambia el orden en pantalla al momento y lo guarda por detrás, sin volver a cargar el día
+  const listaRep = $('#listaRep');
+  const aplicarOrden = ids => {
+    const cantando = vivo && items[vivo.indice]?.id;
+    items.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+    const filas = new Map([...listaRep.querySelectorAll('.set-item')].map(f => [f.dataset.id, f]));
+    const tituloBackup = listaRep.querySelector('.seccion-t');
+    items.forEach((it, k) => {
+      it.orden = k;
+      const f = filas.get(it.id);
+      if (k === iniBackup) listaRep.append(tituloBackup);
+      listaRep.append(f);
+      f.querySelector('.num').textContent = k + 1;
+      [f, ...f.querySelectorAll('[data-i]')].forEach(x => (x.dataset.i = k));
     });
-  }
+    if (vivo) vivo.indice = Math.max(0, items.findIndex(x => x.id === cantando));
+  };
+  let guardandoOrden = false, ordenPendiente = null;
+  const cambiarOrden = async ids => {
+    const indiceAntes = vivo?.indice;
+    aplicarOrden(ids);
+    ordenPendiente = ids;
+    if (guardandoOrden) return;            // el que está guardando toma también este último orden
+    guardandoOrden = true;
+    let error = null;
+    while (ordenPendiente && !error) { const x = ordenPendiente; ordenPendiente = null; error = await guardarOrdenDia(s.id, x); }
+    guardandoOrden = false;
+    if (error) {
+      ordenPendiente = null;
+      fallo(error, 'Orden');
+      if (ctx.vigente()) rutear();         // vuelve a lo que está guardado
+      return;
+    }
+    // Si hay un en vivo activo, que siga en la misma canción aunque cambie su posición
+    if (vivo && vivo.indice !== indiceAntes) await sb.from('en_vivo').update({ indice: vivo.indice }).eq('setlist_id', s.id);
+    toast('Orden guardado');
+  };
+  if (esAdmin() && items.length > 1) activarArrastre(listaRep, cambiarOrden);
 
   const irCancion = (i, vivoParam = false) => {
     const it = items[i];
@@ -4155,8 +4220,9 @@ async function vistaDia(ctx) {
         toast('Quitada del repertorio'); rutear();
       }
       else if (acc === 'ord-ritmo') {
-        if (await ordenarPorRitmo(s.id)) { toast('Ordenado: rápidas → lentas'); rutear(); }
-        else toast('Ya estaba ordenado');
+        const ids = idsPorRitmo(items, x => ORDEN_RITMO[ritmoDe(x)]);
+        if (ids.join() === items.map(x => x.id).join()) toast('Ya estaba ordenado');
+        else await cambiarOrden(ids);
       }
       else if (acc === 'item') modalItem(s, items, it);
       else if (acc === 'agregar') modalItem(s, items, null);
