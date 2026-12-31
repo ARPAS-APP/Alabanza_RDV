@@ -14,6 +14,19 @@
 // =====================================================================
 export const NOVEDADES = [
   {
+    id: '2026-12-31-quiero-servir',
+    fecha: '2026-12-31',
+    modulo: 'alabanza',
+    titulo: 'Quiero servir',
+    resumen: 'Si un día no te toca y hay un puesto libre de los que tocas, puedes ofrecerte.',
+    pasos: [
+      { t: 'Abre el día', d: 'En la Agenda, toca un día que no te toca. Si hay un puesto libre para ti, sale arriba.' },
+      { t: 'Ofrécete', d: 'Toca 🙋 Quiero servir. Un administrador lo acepta y te llega el aviso.' },
+      { t: 'Tus días siguen igual', d: 'Es un aporte extra: tus días asignados siguen siendo tu responsabilidad.' },
+    ],
+    ir: '#/agenda', irTxt: 'Ir a la Agenda',
+  },
+  {
     id: '2026-12-29-validar-repertorio',
     fecha: '2026-12-29',
     modulo: 'alabanza',

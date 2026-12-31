@@ -37,6 +37,8 @@ const st = {
   faltaV24: false,      // true si falta ejecutar 024_propuesta_mes.sql
   faltaV26: false,      // true si falta ejecutar 026_voces_repertorio.sql
   faltaV25: false,      // true si falta ejecutar 025_reasignar_suplente.sql
+  faltaV29: false,      // true si falta ejecutar 029_quiero_servir.sql
+  ofertas: [],          // ofrecimientos para servir (mis_ofertas de 029)
   cambios: [],          // solicitudes de cambio que me tocan (mis_cambios de 025)
   menNoLeidas: 0,       // menciones sin leer
   canalGlobal: null,    // canal de tiempo real de mis menciones
@@ -4064,7 +4066,7 @@ async function vistaDia(ctx) {
     const as = s.asignaciones.filter(a => roles.includes(a.rol)).sort(ordenAsig);
     return `<div class="seccion-t">${titulo}</div>` + (as.length
       ? `<div class="card equipo-dia">${as.map(a => `<div class="eq-fila ${a.estado}">
-          <span class="eq-rol">${esc(etiquetaRol(a))}</span><b>${esc(nombreDe(a.perfil_id))}</b>${esAdmin() && st.cambios.some(c => c.asignacion_id === a.id && ['suplente', 'admin'].includes(c.estado)) ? '<span title="Pidió reasignar">🔄</span>' : ''}<span title="${TXT_ESTADO[a.estado] || a.estado}">${ICON_ESTADO[a.estado] || ''}</span>${esAdmin() && SIN_CONFIRMAR.includes(a.estado) && a.perfil_id !== st.uid && !st.faltaV7 ? `<button class="eq-rec" data-acc="recordar-uno" data-perfil="${a.perfil_id}" title="Enviar recordatorio" aria-label="Enviar recordatorio">🔔</button>` : ''}${esAdmin() && a.estado === 'rechazado' ? `<button class="eq-rec" data-acc="reemplazar" data-asig="${a.id}" title="Buscar reemplazo" aria-label="Buscar reemplazo">🔄</button>` : ''}</div>`).join('')}</div>`
+          <span class="eq-rol">${esc(etiquetaRol(a))}</span><b>${esc(nombreDe(a.perfil_id))}</b>${st.ofertas.some(o => o.estado === 'aceptada' && o.setlist.id === s.id && o.perfil_id === a.perfil_id && o.rol === a.rol) ? '<span title="Se ofreció a servir">🙋</span>' : ''}${esAdmin() && st.cambios.some(c => c.asignacion_id === a.id && ['suplente', 'admin'].includes(c.estado)) ? '<span title="Pidió reasignar">🔄</span>' : ''}<span title="${TXT_ESTADO[a.estado] || a.estado}">${ICON_ESTADO[a.estado] || ''}</span>${esAdmin() && SIN_CONFIRMAR.includes(a.estado) && a.perfil_id !== st.uid && !st.faltaV7 ? `<button class="eq-rec" data-acc="recordar-uno" data-perfil="${a.perfil_id}" title="Enviar recordatorio" aria-label="Enviar recordatorio">🔔</button>` : ''}${esAdmin() && a.estado === 'rechazado' ? `<button class="eq-rec" data-acc="reemplazar" data-asig="${a.id}" title="Buscar reemplazo" aria-label="Buscar reemplazo">🔄</button>` : ''}</div>`).join('')}</div>`
       : '<p class="ayuda">Sin asignar.</p>');
   };
 
@@ -4081,6 +4083,7 @@ async function vistaDia(ctx) {
       <div><b>🙋 Te toca:</b> ${mios.map(a => esc(etiquetaRol(a))).join(', ')}</div>
       ${notaCambio(mios)}<div class="fila mis-conf" style="margin:10px 0 0">${botonesEstado('conf-mio', mios.map(a => a.id), estadoMio)}</div></div>` : ''}
     ${tarjetaCambios(s.id)}
+    ${tarjetaOfrecerse(s)}
     ${vivo ? `<div class="card vivo-banner"><span class="punto-vivo"></span><div class="info"><b>En vivo ahora</b><small>Canción ${vivo.indice + 1} de ${items.length}</small></div>
         <button class="btn prim sm" data-acc="vivo-unirse">Unirme</button>
         ${esAdmin() ? '<button class="btn sm" data-acc="vivo-fin">Terminar</button>' : ''}</div>`
@@ -4447,8 +4450,14 @@ function enlaceYoutube(txt) {
   const m = /(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:[^\s#]*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})(?![\w-])/.exec(txt || '');
   return m ? `https://youtu.be/${m[1]}` : null;
 }
+/** Puestos libres de un día que esta persona toca. Vacío si ya sirve ese día. Quien marcó que no puede no ocupa puesto. */
+function puestosParaOfrecerse({ perfil, asignaciones, roles }) {
+  const activas = asignaciones.filter(a => a.estado !== 'rechazado');
+  if (!perfil || activas.some(a => a.perfil_id === perfil.id)) return [];
+  return roles.filter(r => r !== 'otro' && (perfil.instrumento === r || perfil.tambien?.includes(r)) && !activas.some(a => a.rol === r));
+}
 // <<< SUPLENTES
-const ACC_CAMBIO = ['reasignar', 'cambio-cancelar', 'cambio-acepto', 'cambio-no', 'cambio-revisar'];
+const ACC_CAMBIO = ['reasignar', 'cambio-cancelar', 'cambio-acepto', 'cambio-no', 'cambio-revisar', 'ofrecerse', 'oferta-retirar', 'oferta-si', 'oferta-no'];
 const paraMiSuplencia = c => c.estado === 'suplente' && c.suplente_id === st.uid;
 
 async function cargarCambios() {
@@ -4457,6 +4466,9 @@ async function cargarCambios() {
   if (error) { if (error.code === 'PGRST202') st.faltaV25 = true; st.cambios = []; return; }
   st.faltaV25 = false;
   st.cambios = data || [];
+  const o = await conCache('ofertas', sb.rpc('mis_ofertas'));
+  st.faltaV29 = !!o.error;
+  st.ofertas = o.data || [];
   if (!esAdmin()) return;
   // Canciones nuevas por aprobar (026). Si falta el script, no se muestra nada.
   const r = await conCache('peticiones', sb.from('peticiones_cancion').select('id, titulo, autor_id, setlist:setlists!inner(id, titulo, fecha)')
@@ -4475,7 +4487,12 @@ function tarjetaCambios(setlistId = null) {
   const esperando = esAdmin() && setlistId ? cs.filter(c => c.estado === 'suplente' && !paraMiSuplencia(c) && c.solicitante_id !== st.uid) : [];
   // En el día salen con su botón Revisar (tarjetaPeticiones); aquí, un enlace a ese día
   const nuevas = esAdmin() && !setlistId ? st.peticiones || [] : [];
-  return (nuevas.length ? `<div class="card confirmar"><div class="cambio-t">🎵 Canciones nuevas por aprobar</div>${nuevas.map(p => `
+  const ofrecen = esAdmin() ? st.ofertas.filter(o => o.estado === 'pendiente' && (!setlistId || o.setlist.id === setlistId)) : [];
+  return (ofrecen.length ? `<div class="card confirmar"><div class="cambio-t">🙋 Quieren servir</div>${ofrecen.map(o => `
+      <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(o.perfil_id))} · ${esc(ROLES[o.rol] || o.rol)}</b>${dia(o)}<small>Puesto libre. No cambia sus días asignados.</small></div>
+        <div class="fila"><button class="btn sm prim" data-acc="oferta-si" data-id="${o.id}">Aceptar</button>
+        <button class="btn sm" data-acc="oferta-no" data-id="${o.id}">Ahora no</button></div></div>`).join('')}</div>` : '')
+    + (nuevas.length ? `<div class="card confirmar"><div class="cambio-t">🎵 Canciones nuevas por aprobar</div>${nuevas.map(p => `
       <div class="cambio-fila"><div class="info"><b>${esc(p.titulo)}</b><small>La pide ${esc(nombreDe(p.autor_id))} · ${esc(p.setlist.titulo)} · ${fmtCorta(p.setlist.fecha)}</small></div>
         <div class="fila"><a class="btn sm prim" href="#/dia/${p.setlist.id}">Revisar</a></div></div>`).join('')}</div>` : '')
     + (mias.length ? `<div class="card confirmar"><div class="cambio-t">🙏 Te piden suplir</div>${mias.map(c => `
@@ -4487,6 +4504,22 @@ function tarjetaCambios(setlistId = null) {
         <small>Motivo: ${esc(c.motivo)}</small></div>
         <div class="fila"><button class="btn sm prim" data-acc="cambio-revisar" data-id="${c.id}">Revisar</button></div></div>`).join('')}${esperando.map(c => `
       <div class="cambio-fila"><div class="info"><b>${esc(nombreDe(c.solicitante_id))} → ${esc(nombreDe(c.suplente_id))} · ${puesto(c)}</b><small>Falta que ${esc(nombreDe(c.suplente_id))} acepte · Motivo: ${esc(c.motivo)}</small></div></div>`).join('')}</div>` : '');
+}
+
+/** "Quiero servir": puestos libres que toco en un día que no me toca (029). */
+function tarjetaOfrecerse(s) {
+  if (st.faltaV2 || st.faltaV25 || st.faltaV29 || s.tipo === 'ensayo' || new Date(s.fecha) < new Date()) return '';
+  const mias = st.ofertas.filter(o => o.setlist.id === s.id && o.perfil_id === st.uid);
+  const espera = mias.find(o => o.estado === 'pendiente');
+  if (espera) return `<div class="card confirmar"><div class="cambio-t">🙋 Te ofreciste: ${esc(ROLES[espera.rol] || espera.rol)}</div>
+      <p class="ayuda" style="margin:4px 0 10px">Falta que un administrador lo acepte. Te llega un aviso.</p>
+      <button class="btn sm" data-acc="oferta-retirar" data-id="${espera.id}">Ya no puedo</button></div>`;
+  const roles = puestosParaOfrecerse({ perfil: st.perfil, asignaciones: s.asignaciones, roles: Object.keys(ROLES) })
+    .filter(r => !mias.some(o => o.rol === r && o.estado === 'rechazada'));
+  if (!roles.length) return '';
+  return `<div class="card confirmar"><div class="cambio-t">🙋 ¿Quieres servir este día?</div>${roles.map(r => `
+      <div class="cambio-fila"><div class="info"><b>${ICON_INSTR[r] || '🎵'} ${esc(ROLES[r])}: puesto libre</b></div>
+        <div class="fila"><button class="btn sm prim" data-acc="ofrecerse" data-set="${s.id}" data-rol="${r}">Quiero servir</button></div></div>`).join('')}</div>`;
 }
 
 /** Llama una función de 025 y refresca. Devuelve true si salió bien. */
@@ -4506,6 +4539,16 @@ async function rpcCambio(fn, args, ok) {
 async function accCambio(el) {
   const { acc, id } = el.dataset;
   if (!ACC_CAMBIO.includes(acc)) return false;
+  if (acc === 'ofrecerse') {
+    await ocupado(el, () => rpcCambio('ofrecerse', { p_setlist: el.dataset.set, p_rol: el.dataset.rol }, '¡Gracias! Falta que un administrador lo acepte'));
+    return true;
+  }
+  if (acc === 'oferta-retirar') { await ocupado(el, () => rpcCambio('retirar_oferta', { p_oferta: id }, 'Listo, ya no apareces como voluntario')); return true; }
+  if (acc === 'oferta-si') { await ocupado(el, () => rpcCambio('resolver_oferta', { p_oferta: id, p_aceptar: true }, 'Agregado al equipo ✅')); return true; }
+  if (acc === 'oferta-no') {
+    if (confirm('¿Responder que esta vez no hará falta? Se le avisa y se le agradece.')) await ocupado(el, () => rpcCambio('resolver_oferta', { p_oferta: id, p_aceptar: false }, 'Listo, le avisamos'));
+    return true;
+  }
   const c = st.cambios.find(x => x.id === id);
   if (acc === 'reasignar') await modalReasignar(el.dataset.ids.split(','));
   else if (acc === 'cambio-revisar') { if (c) await modalResolverCambio(c); }
@@ -4699,13 +4742,15 @@ async function modalReemplazo(s, a) {
   (rm.data || []).forEach(x => veces.set(x.perfil_id, (veces.get(x.perfil_id) || 0) + 1));
   const noDisp = new Map(ind.map(i => [i.perfil_id, i.motivo || 'No disponible']));
   const ya = new Set(s.asignaciones.map(x => x.perfil_id));
+  // Quien se ofreció para este puesto sale primero (029)
+  const oferta = pid => st.ofertas.find(o => o.estado === 'pendiente' && o.setlist.id === s.id && o.rol === a.rol && o.perfil_id === pid);
   const cands = aprobados().filter(p => !ya.has(p.id))
-    .sort((x, y) => noDisp.has(x.id) - noDisp.has(y.id) || (veces.get(x.id) || 0) - (veces.get(y.id) || 0) || x.nombre.localeCompare(y.nombre));
+    .sort((x, y) => !!oferta(y.id) - !!oferta(x.id) || noDisp.has(x.id) - noDisp.has(y.id) || (veces.get(x.id) || 0) - (veces.get(y.id) || 0) || x.nombre.localeCompare(y.nombre));
   const mismo = cands.filter(p => tocaRol(p, a.rol)), otros = cands.filter(p => !tocaRol(p, a.rol));
   const fila = p => `<div class="item reemp">
       <span class="avatar sm">${esc(iniciales(p.nombre))}</span>
       <div class="info"><b>${esc(p.nombre)}</b>
-        <small>${esc(INSTRUMENTOS[p.instrumento] || 'Sin instrumento')} · ${veces.get(p.id) || 0} vez${(veces.get(p.id) || 0) === 1 ? '' : 'es'} este mes${noDisp.has(p.id) ? ` · 🚫 ${esc(noDisp.get(p.id))}` : ''}</small></div>
+        ${oferta(p.id) ? '<small>🙋 Se ofreció para este día</small>' : ''}<small>${esc(INSTRUMENTOS[p.instrumento] || 'Sin instrumento')} · ${veces.get(p.id) || 0} vez${(veces.get(p.id) || 0) === 1 ? '' : 'es'} este mes${noDisp.has(p.id) ? ` · 🚫 ${esc(noDisp.get(p.id))}` : ''}</small></div>
       <button class="btn sm ${noDisp.has(p.id) ? '' : 'prim'}" data-reemp="${p.id}">Asignar</button>
     </div>`;
   body.innerHTML = `
@@ -4718,6 +4763,7 @@ async function modalReemplazo(s, a) {
     if (!b) return;
     const p = st.perfiles.get(b.dataset.reemp);
     if (noDisp.has(p.id) && !confirm(`${p.nombre} marcó que no está disponible ese día. ¿Asignar igual?`)) return;
+    if (oferta(p.id)) return void await ocupado(b, () => rpcCambio('resolver_oferta', { p_oferta: oferta(p.id).id, p_aceptar: true }, `${p.nombre} queda en el equipo ✅`));
     await ocupado(b, async () => {
       const fila = { setlist_id: s.id, perfil_id: p.id, rol: a.rol, estado: 'pendiente' };
       if (!st.faltaV4) fila.dirige = !!a.dirige;

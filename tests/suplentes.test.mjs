@@ -8,7 +8,7 @@ const src = readFileSync(fileURLToPath(new URL('../js/app.js', import.meta.url))
 const ini = src.indexOf('// >>> SUPLENTES (funciones puras)');
 const fin = src.indexOf('// <<< SUPLENTES');
 assert.ok(ini >= 0 && fin > ini, 'marcadores SUPLENTES no encontrados en js/app.js');
-const { candidatosSuplente, diasAEliminar, conIntercambio, puedeCambiarMias, enlaceYoutube } = new Function(src.slice(ini, fin) + '\nreturn { candidatosSuplente, diasAEliminar, conIntercambio, puedeCambiarMias, enlaceYoutube };')();
+const { candidatosSuplente, diasAEliminar, conIntercambio, puedeCambiarMias, enlaceYoutube, puestosParaOfrecerse } = new Function(src.slice(ini, fin) + '\nreturn { candidatosSuplente, diasAEliminar, conIntercambio, puedeCambiarMias, enlaceYoutube, puestosParaOfrecerse };')();
 
 const perfiles = [
   { id: 'a', nombre: 'Ana', instrumento: 'voz' }, { id: 'b', nombre: 'Beto', instrumento: 'voz' },
@@ -50,4 +50,16 @@ test('enlace de YouTube: acepta los formatos comunes y rechaza lo demás', () =>
   for (const u of [ok, ok + '?si=abc', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3s', 'https://m.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ',
     'https://youtube.com/shorts/dQw4w9WgXcQ', 'Mira esta https://youtu.be/dQw4w9WgXcQ gracias']) assert.equal(enlaceYoutube(u), ok, u);
   for (const u of ['', null, 'https://vimeo.com/123', 'https://youtube.com/@canal', 'https://youtu.be/corto']) assert.equal(enlaceYoutube(u), null, String(u));
+});
+
+const ofrecer = (perfil, asignaciones) => puestosParaOfrecerse({ perfil, asignaciones, roles: ['voz', 'piano', 'guitarra', 'otro'] });
+const alex = { id: 'x', instrumento: 'guitarra', tambien: ['piano'] };
+test('quiero servir: solo puestos libres que la persona toca', () => {
+  assert.deepEqual(ofrecer(alex, []), ['piano', 'guitarra']);
+  assert.deepEqual(ofrecer(alex, [{ perfil_id: 'c', rol: 'piano', estado: 'pendiente' }]), ['guitarra']);
+  assert.deepEqual(ofrecer(alex, [{ perfil_id: 'c', rol: 'guitarra', estado: 'rechazado' }]), ['piano', 'guitarra']);
+  assert.deepEqual(ofrecer({ id: 'y', instrumento: 'otro' }, []), []);
+});
+test('quiero servir: no sale si ya sirve ese día', () => {
+  assert.deepEqual(ofrecer(alex, [{ perfil_id: 'x', rol: 'voz', estado: 'confirmado' }]), []);
 });
